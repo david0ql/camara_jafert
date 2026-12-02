@@ -56,9 +56,20 @@ pasar de 360. Los Stokes salen por minimos cuadrados sobre las N tomas, que con
 pasos iguales coincide con las sumas de Fourier del libro. No todo N sirve: sobre
 360 grados fallan 4, 6 y 8 tomas, porque el termino en 4 theta se confunde con los
 otros; la interfaz lo comprueba y sugiere el valor valido mas cercano.
+
+CALIBRACION
+-----------
+Cada foto de una serie es una combinacion lineal de los Stokes: I = W S. Los dos
+metodos usan la W de elementos ideales; el modo de calibracion la mide mandando
+estados conocidos (leidos con un polarimetro de punto de referencia) y ajustando
+I_k = a_k W s_k con la potencia a_k de cada estado libre. La W medida se guarda y
+se aplica a las medidas con la misma serie; en el dinamico ademas se estima el
+retardo real de la lamina y los desfases de los ejes.
 """
 from __future__ import annotations
 
+import json
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -226,15 +237,28 @@ def stokes_dinamico(intensidades, angulos_deg,
     problema = problema_de_tomas(angulos_deg, retardo_deg)
     if problema:
         raise ValueError(problema)
-    w = matriz_dinamica(angulos_deg, retardo_deg)
+    return stokes_con_matriz(intensidades, matriz_dinamica(angulos_deg, retardo_deg))
+
+
+def stokes_con_matriz(intensidades, w) -> tuple[np.ndarray, np.ndarray]:
+    """(S0..S3, residuo) invirtiendo I = W S por minimos cuadrados, pixel a pixel.
+
+    W tiene una fila por foto: la del modelo ideal o la medida al calibrar.
+    """
+    w = np.asarray(w, dtype=np.float64)
     datos = np.stack([np.asarray(i, dtype=np.float64) for i in intensidades])
+    if len(datos) != len(w):
+        raise ValueError(f"hay {len(datos)} fotos y la matriz tiene {len(w)} filas")
     forma = datos.shape[1:]
     planos = datos.reshape(len(w), -1)
     stokes = np.linalg.pinv(w) @ planos
     resto = planos - w @ stokes
     rms = np.sqrt(np.mean(resto ** 2, axis=0))
+    # S0 pasado a intensidad: una W calibrada trae su propia escala, y sin esto el
+    # residuo saldria multiplicado por ella. Con la W ideal (columna S0 = 1/2) no cambia.
+    s0 = stokes[0] * 2.0 * float(np.mean(w[:, 0]))
     with np.errstate(invalid="ignore", divide="ignore"):
-        residuo = np.nan_to_num(rms / np.where(np.abs(stokes[0]) < 1e-12, np.nan, stokes[0]))
+        residuo = np.nan_to_num(rms / np.where(np.abs(s0) < 1e-12, np.nan, s0))
     return stokes.reshape((4, *forma)), residuo.reshape(forma)
 
 
@@ -395,6 +419,499 @@ def exportar(destino: Path, medidas: dict[int, np.ndarray], p: dict[str, np.ndar
     return escritos
 
 
+# --- calibracion con un polarimetro de referencia ------------------------------
+# Cada foto de una serie es una combinacion lineal de los cuatro Stokes del haz:
+# I = W S, con una fila de W por foto (la "matriz del instrumento"). El metodo
+# estatico y el dinamico suponen una W ideal, sacada de los Mueller de elementos
+# perfectos. Calibrar es medir la W real: se mandan estados conocidos, que mide un
+# polarimetro de punto de referencia, y se ajusta W a lo que ve la camara. Asi la
+# W absorbe el retardo real de la lamina, los desfases de los ejes y la extincion
+# finita de los polarizadores sin tener que modelar ninguno.
+#
+# La potencia de cada estado no se conoce (girar el generador la cambia), asi que
+# se ajusta I_k = a_k W s_k con a_k libre, por minimos cuadrados alternados. Eso
+# exige estados que no dejen ambiguedad: H, V, +45 y -45 viven en un plano y con
+# solo uno circular la escala de ese plano no se separa de W. Seis estados (H, V,
+# +45, -45, R, L) alcanzan; problema_de_estados lo comprueba en general.
+
+FRACCION_HAZ = 0.5        # pixeles por encima de esta fraccion del maximo: el haz
+MIN_ESTADOS_CAL = 5
+SV_MIN_CAL = 0.05         # valor singular relativo por debajo del cual hay ambiguedad
+SATURACION = 250.0        # intensidad que ya se toma como saturada
+ARCHIVO_CALIBRACION = "calibracion_polarimetro.json"
+
+# Estados sugeridos y como armarlos con el generador. Los angulos siguen la misma
+# convencion que el resto del programa: con el eje rapido a +45 sobre luz H sale
+# S3 = +1 (circular derecha).
+ESTADOS_SUGERIDOS = (
+    ("H", "P_gen a 0 grados, sin QWP_gen"),
+    ("V", "P_gen a 90 grados, sin QWP_gen"),
+    ("+45", "P_gen a 45 grados, sin QWP_gen"),
+    ("-45", "P_gen a 135 grados, sin QWP_gen"),
+    ("R", "P_gen a 0 + QWP_gen eje rapido a +45"),
+    ("L", "P_gen a 0 + QWP_gen eje rapido a -45"),
+    ("eliptico", "P_gen a 0 + QWP_gen eje rapido a +22.5"),
+)
+
+PASOS_CALIBRACION = (
+    ("Preparar",
+     "Enciende el laser 30-60 min antes: una deriva de intensidad entre fotos se lee como "
+     "polarizacion. Configura el polarimetro de referencia en 632.8 nm. En la camara: dark "
+     "frame con el laser tapado, exposicion sin saturar (canal R por debajo de ~220) y la "
+     "cadena lineal (sin avisos en rojo)."),
+    ("Montar",
+     "Laser -> atenuador -> P_gen -> QWP_gen (opcional) -> plano de referencia -> lamina del "
+     "polarimetro -> polarizador fijo a 0 -> camara. El polarimetro de referencia va en el "
+     "plano de referencia, en una montura abatible. Atenua con el polarizador atenuador o "
+     "con filtros ND antes de P_gen, nunca con los elementos que se calibran. Inclina un "
+     "poco las laminas para que las reflexiones no dejen franjas."),
+    ("Ejes comunes",
+     "Pon un polarizador alineado con el polarizador fijo de la camara delante del "
+     "polarimetro de referencia y lee su azimut: es el desfase de azimut, que se resta a "
+     "todas sus lecturas. Convencion de S3: con P_gen a 0 y QWP_gen con el eje rapido a +45, "
+     "este programa llama al estado circular derecho (S3 > 0). Si el polarimetro de "
+     "referencia marca S3 < 0, marca 'invertir S3'."),
+    ("Por cada estado de referencia",
+     "Minimo 5, recomendados 6 o 7 (H, V, +45, -45, R, L y uno eliptico). a) arma el estado "
+     "con el generador; b) mide con el polarimetro de referencia y anota azimut, "
+     "elipticidad y DOP; c) retira el polarimetro sin tocar nada mas; d) toma la serie "
+     "completa de la camara siguiendo la guia; e) escribe la lectura y pulsa 'Guardar "
+     "estado'."),
+    ("Calcular",
+     "Con estados suficientes, 'Calcular calibracion' ajusta la matriz del instrumento. "
+     "Compara el error en la esfera de Poincare sin y con calibracion, y la validacion "
+     "cruzada (cada estado medido con una calibracion que no lo uso). En el dinamico "
+     "tambien se estima el retardo real de la lamina y los desfases de los ejes."),
+    ("Validar y usar",
+     "La calibracion queda guardada y se ofrece en las medidas con el mismo metodo y los "
+     "mismos angulos (casilla 'Usar calibracion'). Mide un estado que no hayas usado y "
+     "comparalo con el polarimetro de referencia. Si mueves algo del polarimetro, "
+     "recalibra."),
+)
+
+
+def ruta_calibracion() -> Path:
+    """Donde queda la calibracion activa, junto a la ultima sesion de la camara."""
+    return Path(os.environ.get("APPDATA") or Path.home()) / "camara_jafert" / ARCHIVO_CALIBRACION
+
+
+def matriz_nominal(metodo: str, angulos_deg=None, retardo_deg: float = RETARDO_QWP) -> np.ndarray:
+    """La W ideal de cada metodo: una fila por foto, de S a intensidad."""
+    if metodo == "estatico":
+        # De intensidad_teorica en los cuatro pasos de PASOS_ESTATICO.
+        return 0.5 * np.array([[1, 1, 0, 0], [1, 0, 1, 0], [1, -1, 0, 0], [1, 0, 0, 1]],
+                              dtype=np.float64)
+    return matriz_dinamica(angulos_deg, retardo_deg)
+
+
+def stokes_de_lectura(azimut_deg: float, elipticidad_deg: float, dop: float = 1.0,
+                      desfase_deg: float = 0.0, invertir_s3: bool = False) -> np.ndarray:
+    """Stokes normalizados (S0 = 1) de lo que marca el polarimetro de referencia.
+
+    El desfase pasa sus angulos a los ejes de la camara (polarizador fijo = 0), e
+    invertir_s3 corrige un fabricante que use la convencion de giro contraria.
+    """
+    if not 0.0 <= dop <= 1.05:
+        raise ValueError("el DOP va de 0 a 1")
+    if abs(elipticidad_deg) > 45.0:
+        raise ValueError("la elipticidad va de -45 a 45 grados")
+    psi = np.deg2rad(2.0 * (azimut_deg - desfase_deg))
+    chi = np.deg2rad(2.0 * elipticidad_deg)
+    s3 = dop * np.sin(chi) * (-1.0 if invertir_s3 else 1.0)
+    return np.array([1.0, dop * np.cos(chi) * np.cos(psi), dop * np.cos(chi) * np.sin(psi), s3])
+
+
+def intensidades_del_haz(fotos) -> tuple[np.ndarray, str]:
+    """La intensidad media del haz en cada foto de una serie, y un aviso si satura.
+
+    El polarimetro de referencia promedia todo el haz, asi que la camara se
+    compara con el promedio de la misma zona: los pixeles por encima de
+    FRACCION_HAZ del maximo de la serie, iguales para todas las fotos.
+    """
+    datos = np.stack([np.asarray(f, dtype=np.float64) for f in fotos])
+    suma = datos.sum(axis=0)
+    tope = float(suma.max()) if suma.size else 0.0
+    if tope <= 0:
+        raise ValueError("no llego luz a la camara en esta serie")
+    haz = datos[:, suma >= tope * FRACCION_HAZ]
+    saturados = float((haz >= SATURACION).mean())
+    aviso = (f"{saturados * 100:.0f}% del haz saturado: baja la exposicion o atenua"
+             if saturados > 0.01 else "")
+    return haz.mean(axis=1), aviso
+
+
+def problema_de_estados(estados) -> str:
+    """Vacio si los estados de referencia alcanzan para calibrar; si no, el motivo."""
+    s = np.atleast_2d(np.asarray(estados, dtype=np.float64))
+    if len(s) < MIN_ESTADOS_CAL:
+        return f"con {len(s)} estados no alcanza: hacen falta al menos {MIN_ESTADOS_CAL}"
+    sv = np.linalg.svd(s, compute_uv=False)
+    if len(sv) < 4 or sv[3] < sv[0] * SV_MIN_CAL:
+        return ("los estados no separan S0..S3: agrega uno circular o eliptico, o lineales "
+                "a otros angulos")
+    # Cada estado entra con su potencia libre: cualquier T con T s_k paralelo a s_k
+    # para todo k se confunde con el instrumento. Con buenos estados solo T = escalar.
+    filas = [np.kron(np.eye(4) - np.outer(v, v) / (v @ v), v) for v in s]
+    sv = np.linalg.svd(np.vstack(filas), compute_uv=False)
+    if sv[-2] < sv[0] * SV_MIN_CAL:
+        return ("con estos estados la potencia de cada uno no se separa de la respuesta "
+                "del instrumento: agrega otro estado (L si tenes R, o uno eliptico)")
+    return ""
+
+
+def ajustar_instrumento(intensidades, estados, iteraciones: int = 2000
+                        ) -> tuple[np.ndarray, np.ndarray, float]:
+    """(W, potencias, residuo) a partir de K estados conocidos y sus series.
+
+    intensidades es K x M (una serie de M fotos por estado) y estados K x 4,
+    normalizados. Minimiza sum_k |I_k - a_k W s_k|^2 alternando W y a; la escala
+    queda fijada con la potencia media igual a 1. El residuo es la raiz del error
+    cuadratico medio relativa a la intensidad media.
+    """
+    i = np.atleast_2d(np.asarray(intensidades, dtype=np.float64))
+    s = np.atleast_2d(np.asarray(estados, dtype=np.float64))
+    if len(i) != len(s):
+        raise ValueError("hace falta una serie por estado")
+    problema = problema_de_estados(s)
+    if problema:
+        raise ValueError(problema)
+    # Arranque exacto: b_k I_k = W s_k es lineal y homogeneo en (W, b), y su
+    # solucion es el vector singular mas chico. Sin datos con ruido ya es el
+    # optimo; los minimos cuadrados alternados solo lo pulen.
+    k, m = i.shape
+    escala = float(np.mean(np.abs(i))) or 1.0
+    sistema = np.zeros((k * m, 4 * m + k))
+    for j in range(k):
+        filas = slice(j * m, (j + 1) * m)
+        sistema[filas, :4 * m] = np.kron(np.eye(m), s[j])
+        sistema[filas, 4 * m + j] = -i[j] / escala
+    b = np.linalg.svd(sistema, full_matrices=False)[2][-1][4 * m:]
+    b = b if b.sum() > 0 else -b
+    a = 1.0 / np.where(np.abs(b) < 1e-12, 1e-12, b)
+    a /= a.mean()
+    anterior = np.inf
+    for _ in range(iteraciones):
+        w = (np.linalg.pinv(a[:, None] * s) @ i).T
+        p = s @ w.T
+        a = np.einsum("km,km->k", i, p) / np.einsum("km,km->k", p, p)
+        costo = float(np.sum((i - a[:, None] * p) ** 2))
+        a /= a.mean()
+        if anterior - costo <= 1e-14 * max(anterior, 1e-300):
+            break
+        anterior = costo
+    w = (np.linalg.pinv(a[:, None] * s) @ i).T
+    resto = i - a[:, None] * (s @ w.T)
+    return w, a, float(np.sqrt(np.mean(resto ** 2)) / np.mean(np.abs(i)))
+
+
+def _filas_modelo(theta, retardo, polarizador) -> np.ndarray:
+    """Filas polarizador(p) @ retardador(theta, delta), con broadcasting: (..., 4)."""
+    th, d, p = (np.deg2rad(np.asarray(v, dtype=np.float64)) for v in (theta, retardo, polarizador))
+    c, s = np.cos(2 * th), np.sin(2 * th)
+    cd, sd = np.cos(d), np.sin(d)
+    cp, sp = np.cos(2 * p), np.sin(2 * p)
+    uno = np.ones(np.broadcast(c, cd, cp).shape)
+    return 0.5 * np.stack([uno,
+                           cp * (c * c + cd * s * s) + sp * (1 - cd) * c * s,
+                           cp * (1 - cd) * c * s + sp * (s * s + cd * c * c),
+                           sd * (sp * c - cp * s)], axis=-1)
+
+
+def parametros_de_lamina(w, angulos_deg) -> dict[str, float]:
+    """Retardo real y desfases de los ejes que mejor explican una W del dinamico.
+
+    Ajusta el modelo de elementos ideales con tres libertades: el retardo de la
+    lamina, el desfase de su eje rapido respecto de la escala (el angulo real es
+    el leido mas el desfase) y el angulo real del polarizador fijo. Busqueda en
+    grilla de grueso a fino: sin dependencias y sin caer en minimos locales.
+    desfase_lamina cerca de +-90 quiere decir que el eje marcado es el lento.
+    """
+    w = np.asarray(w, dtype=np.float64)
+    th = np.asarray(angulos_deg, dtype=np.float64)[:, None]
+
+    def evaluar(d, t, p):
+        f = _filas_modelo(th + t[None, :], d[None, :], p[None, :])     # M x G x 4
+        g = np.einsum("mgc,mc->g", f, w) / np.einsum("mgc,mgc->g", f, f)
+        costo = np.sum((w[:, None, :] - g[None, :, None] * f) ** 2, axis=(0, 2))
+        k = int(np.argmin(costo))
+        return float(costo[k]), d[k], t[k], p[k], g[k]
+
+    mejor = None
+    gruesa = np.arange(-87.5, 90.0, 5.0)
+    tt, pp = (v.ravel() for v in np.meshgrid(gruesa, gruesa))
+    for d in np.arange(2.5, 180.0, 5.0):
+        r = evaluar(np.full(tt.size, d), tt, pp)
+        if mejor is None or r[0] < mejor[0]:
+            mejor = r
+    for paso in (1.0, 0.2, 0.04, 0.008, 0.0016):
+        _c, d0, t0, p0, _g = mejor
+        rejilla = np.arange(-5, 6) * paso
+        dd, tt, pp = (v.ravel() for v in np.meshgrid(np.clip(d0 + rejilla, 0, 180),
+                                                    t0 + rejilla, p0 + rejilla))
+        mejor = evaluar(dd, tt, pp)
+    costo, d, t, p, g = mejor
+    envolver = lambda x: (x + 90.0) % 180.0 - 90.0      # noqa: E731 - ejes valen mod 180
+    return {"retardo": float(d), "desfase_lamina": float(envolver(t)),
+            "desfase_polarizador": float(envolver(p)), "ganancia": float(g),
+            "residuo_modelo": float(np.sqrt(costo / w.size) / np.sqrt(np.mean(w ** 2)))}
+
+
+def error_en_esfera(medido, referencia) -> float:
+    """Angulo en grados entre dos estados sobre la esfera de Poincare."""
+    u, v = (np.asarray(x, dtype=np.float64)[1:4] for x in (medido, referencia))
+    nu, nv = np.linalg.norm(u), np.linalg.norm(v)
+    if nu < 1e-12 or nv < 1e-12:
+        return float("nan")
+    return float(np.degrees(np.arccos(np.clip(u @ v / (nu * nv), -1.0, 1.0))))
+
+
+def _lectura(stokes) -> tuple[float, float, float]:
+    p = parametros(np.asarray(stokes, dtype=np.float64))
+    return float(p["azimut"]), float(p["elipticidad"]), float(p["DOP"])
+
+
+def informe_calibracion(intensidades, estados, w, w_nominal) -> list[dict]:
+    """Por estado: la referencia, la camara sin y con calibracion, y la validacion cruzada.
+
+    El error calibrado usa la misma serie con la que se ajusto W, asi que es
+    optimista; la validacion cruzada mide cada estado con una W ajustada sin el,
+    que es lo que se puede esperar de un estado nuevo.
+    """
+    i = np.atleast_2d(np.asarray(intensidades, dtype=np.float64))
+    s = np.atleast_2d(np.asarray(estados, dtype=np.float64))
+    filas = []
+    for k in range(len(s)):
+        nominal = np.linalg.pinv(w_nominal) @ i[k]
+        calibrado = np.linalg.pinv(w) @ i[k]
+        resto = [j for j in range(len(s)) if j != k]
+        cruzado = float("nan")
+        if not problema_de_estados(s[resto]):
+            wk = ajustar_instrumento(i[resto], s[resto])[0]
+            cruzado = error_en_esfera(np.linalg.pinv(wk) @ i[k], s[k])
+        filas.append({"referencia": _lectura(s[k]), "nominal": _lectura(nominal),
+                      "calibrado": _lectura(calibrado),
+                      "error_nominal": error_en_esfera(nominal, s[k]),
+                      "error_calibrado": error_en_esfera(calibrado, s[k]),
+                      "error_cruzado": cruzado})
+    return filas
+
+
+def crear_calibracion(metodo: str, angulos_deg, retardo_deg: float, intensidades, estados,
+                      nombres=(), camara: str = "") -> dict:
+    """Ajusta W y arma el registro que se guarda y se aplica despues."""
+    w, potencias, residuo = ajustar_instrumento(intensidades, estados)
+    cal = {"version": 1, "fecha": time.strftime("%Y-%m-%d %H:%M"), "camara": camara,
+           "metodo": metodo,
+           "angulos": None if angulos_deg is None else [float(t) for t in angulos_deg],
+           "retardo_nominal": float(retardo_deg), "matriz": w.tolist(),
+           "potencias": potencias.tolist(), "residuo": residuo,
+           "estados": np.asarray(estados, dtype=np.float64).tolist(),
+           "intensidades": np.asarray(intensidades, dtype=np.float64).tolist(),
+           "nombres": list(nombres), "lamina": None}
+    if metodo == "dinamico":
+        cal["lamina"] = parametros_de_lamina(w, angulos_deg)
+    return cal
+
+
+def calibracion_aplica(cal: dict | None, metodo: str, angulos_deg=None) -> bool:
+    """Una W sirve solo para la misma serie: mismo metodo y mismos angulos."""
+    if not cal or cal.get("metodo") != metodo:
+        return False
+    if metodo == "estatico":
+        return True
+    a, b = np.asarray(cal.get("angulos") or []), np.asarray(angulos_deg)
+    return a.shape == b.shape and bool(np.allclose(a, b, atol=1e-6))
+
+
+def guardar_calibracion(cal: dict, ruta: Path | None = None) -> Path:
+    ruta = ruta or ruta_calibracion()
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text(json.dumps(cal, indent=1), encoding="utf-8")
+    return ruta
+
+
+def cargar_calibracion(ruta: Path | None = None) -> dict | None:
+    """La calibracion guardada, o None si no hay o el archivo no se entiende."""
+    ruta = ruta or ruta_calibracion()
+    try:
+        cal = json.loads(ruta.read_text(encoding="utf-8"))
+        w = np.asarray(cal["matriz"], dtype=np.float64)
+        if w.ndim != 2 or w.shape[1] != 4 or cal["metodo"] not in ("estatico", "dinamico"):
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return cal
+
+
+def describir_calibracion(cal: dict | None) -> str:
+    if not cal:
+        return "sin calibracion guardada"
+    serie = ("estatico, 4 medidas" if cal["metodo"] == "estatico"
+             else f"dinamico, {len(cal['angulos'])} tomas")
+    texto = f"calibracion del {cal['fecha']} ({serie}, {len(cal['estados'])} estados)"
+    if cal.get("lamina"):
+        texto += f"\nretardo real de la lamina {cal['lamina']['retardo']:.1f} grados"
+    return texto
+
+
+def texto_informe(cal: dict, informe: list[dict]) -> str:
+    """El informe de calibracion como texto: se muestra y se exporta igual."""
+    w = np.asarray(cal["matriz"], dtype=np.float64)
+    lineas = [describir_calibracion(cal)]
+    if cal.get("camara"):
+        lineas.append(f"camara: {cal['camara']}")
+    lineas += ["", f"Matriz del instrumento W: {w.shape[0]} fotos x 4 Stokes "
+                   "(escala: potencia media de los estados = 1)",
+               f"residuo del ajuste: {cal['residuo'] * 100:.2f} % de la intensidad media"]
+    if cal["residuo"] > UMBRAL_RESIDUO:
+        lineas.append("  ¡residuo alto! la luz vario entre fotos, algo se movio, o una lectura "
+                      "de referencia esta mal escrita")
+    lam = cal.get("lamina")
+    if lam:
+        lineas += ["", "Lamina y polarizador (modelo de elementos ideales ajustado a W):",
+                   f"  retardo real de la lamina   {lam['retardo']:7.2f} grados  "
+                   f"(nominal {cal['retardo_nominal']:g})",
+                   f"  desfase del eje rapido      {lam['desfase_lamina']:+7.2f} grados  "
+                   "(angulo real = leido + desfase)",
+                   f"  angulo real del polarizador {lam['desfase_polarizador']:+7.2f} grados",
+                   f"  el modelo deja un residuo de {lam['residuo_modelo'] * 100:.1f} % de W"]
+        if abs(lam["desfase_lamina"]) > 45:
+            lineas.append("  ¡el eje marcado como rapido parece ser el lento!")
+        if lam["residuo_modelo"] > UMBRAL_RESIDUO:
+            lineas.append("  el modelo ideal no explica bien W (elementos imperfectos o algo se "
+                          "movio); la W medida corrige igual")
+    lineas += ["", "Error en la esfera de Poincare (grados), estados en ejes de la camara:",
+               f"{'estado':10s}{'referencia az/elip/DOP':>26s}{'sin calibrar':>26s}{'err':>7s}"
+               f"{'calibrado':>26s}{'err':>7s}{'cruzada':>9s}"]
+    nombres = cal.get("nombres") or []
+    fmt = lambda t: f"{t[0]:7.1f}{t[1]:+8.1f}{t[2]:9.3f}  "      # noqa: E731
+    for k, f in enumerate(informe):
+        nombre = nombres[k] if k < len(nombres) else str(k + 1)
+        cruz = f["error_cruzado"]
+        lineas.append(f"{nombre:10s}{fmt(f['referencia']):>26s}{fmt(f['nominal']):>26s}"
+                      f"{f['error_nominal']:7.2f}{fmt(f['calibrado']):>26s}"
+                      f"{f['error_calibrado']:7.2f}"
+                      + (f"{cruz:9.2f}" if np.isfinite(cruz) else f"{'-':>9s}"))
+    medio = lambda c: np.nanmean([f[c] for f in informe])          # noqa: E731
+    cruzados = [f["error_cruzado"] for f in informe if np.isfinite(f["error_cruzado"])]
+    lineas += [] if not informe else ["", f"error medio sin calibrar {medio('error_nominal'):.2f}   "
+                   f"calibrado {medio('error_calibrado'):.2f}   "
+                   + (f"validacion cruzada {np.mean(cruzados):.2f}" if cruzados
+                      else "validacion cruzada: hacen falta 7 estados o mas"),
+               "El error calibrado sale de los mismos datos del ajuste y es optimista; la "
+               "validacion cruzada mide cada",
+               "estado con una W ajustada sin el, que es lo esperable para un estado nuevo."]
+    if w.shape[0] <= 36:
+        lineas += ["", "W (una fila por foto):"]
+        lineas += [f"  {n + 1:3d}  " + "  ".join(f"{v:+10.4f}" for v in fila)
+                   for n, fila in enumerate(w)]
+    return "\n".join(lineas) + "\n"
+
+
+MONTAJES = ("estatico", "dinamico", "calibracion-estatico", "calibracion-dinamico")
+
+
+def elementos_esquema(montaje: str) -> dict:
+    """Que va en el esquema de cada montaje, sin dibujar nada.
+
+    Devuelve los elementos en el orden del haz (nombre, detalle, tipo), las llaves
+    (desde, hasta, texto) que agrupan bloques, el indice del plano donde entra el
+    polarimetro de referencia (o None), la lamina que gira (o None) y una nota al
+    pie. El orden lamina -> polarizador es el de Goldstein y el de toda la interfaz.
+    """
+    if montaje not in MONTAJES:
+        raise ValueError(f"montaje desconocido: {montaje}")
+    dinamico = montaje.endswith("dinamico")
+    lamina = (("QWP", "gira entre tomas\ntheta_k = inicio + k*paso", "qwp") if dinamico
+              else ("QWP", "fuera en 1, 2, 3\neje rapido a 0 en 4", "qwp"))
+    polarizador = (("P", "polarizador\nfijo a 0", "pol") if dinamico
+                   else ("ANALIZADOR", "0 / 45 / 90 en 1-3\n45 en 4", "pol"))
+    camara = ("CAMARA", "sensor", "caja")
+    if montaje.startswith("calibracion"):
+        return {"elementos": (("LASER", "He-Ne\n632.8 nm", "caja"),
+                              ("ATEN.", "ND o\npolarizador", "pol"),
+                              ("P_gen", "polarizador\ngenerador", "pol"),
+                              ("QWP_gen", "opcional\nR, L, eliptico", "qwp"),
+                              ("REF", "plano de\nreferencia", "ref"),
+                              lamina, polarizador, camara),
+                "llaves": ((1, 3, "GENERADOR DE ESTADOS"),
+                           (5, 7, "POLARIMETRO DE IMAGEN (se calibra)")),
+                "referencia": 4,
+                "gira": 5 if dinamico else None,
+                "nota": "el polarimetro de referencia se pone en REF, se lee y se retira "
+                        "antes de cada serie de la camara"}
+    return {"elementos": (("FUENTE", "luz a medir\n(o muestra)", "caja"), lamina, polarizador,
+                          camara),
+            "llaves": ((1, 3, "POLARIMETRO DE IMAGEN"),),
+            "referencia": None,
+            "gira": 1 if dinamico else None,
+            "nota": ("la lamina gira entre tomas; el polarizador queda fijo a 0" if dinamico
+                     else "orden del haz: luz -> cuarto de onda -> analizador -> camara "
+                          "(al reves, S3 no se puede medir)")}
+
+
+def dibujar_esquema(c, montaje: str = "calibracion-dinamico") -> None:
+    """Dibuja el montaje en un tk.Canvas, escalado a su tamaño."""
+    c.delete("all")
+    w, h = c.winfo_width(), c.winfo_height()
+    if w < 300 or h < 160:
+        return
+    esq = elementos_esquema(montaje)
+    elementos = esq["elementos"]
+    margen = 14
+    paso = (w - 2 * margen) / len(elementos)
+    caja = min(paso * 0.36, 60.0)
+    y = h * 0.42
+    xs = [margen + paso * (i + 0.5) for i in range(len(elementos))]
+    fuente, chica = ("Consolas", 8, "bold"), ("Consolas", 7)
+    c.create_line(xs[0], y, xs[-1], y, fill="#ff3030", width=3)        # el haz
+    alto = min(70.0, h * 0.30)
+    for x, (nombre, sub, tipo) in zip(xs, elementos):
+        if tipo == "caja":
+            c.create_rectangle(x - caja, y - 22, x + caja, y + 22,
+                               fill=CYBER["panel"], outline=CYBER["texto"], width=2)
+            c.create_text(x, y, text=nombre, fill=CYBER["texto"], font=fuente)
+        elif tipo == "pol":
+            c.create_rectangle(x - 3, y - alto / 2, x + 3, y + alto / 2,
+                               fill=CYBER["neon"], outline="")
+            c.create_text(x, y - alto / 2 - 9, text=nombre, fill=CYBER["neon"], font=fuente)
+        elif tipo == "qwp":
+            c.create_rectangle(x - 6, y - alto / 2, x + 6, y + alto / 2,
+                               fill=CYBER["neon2"], outline="")
+            c.create_text(x, y - alto / 2 - 9, text=nombre, fill=CYBER["neon2"], font=fuente)
+        else:
+            c.create_line(x, y - alto / 2, x, y + alto / 2, fill=CYBER["ok"], dash=(4, 3),
+                          width=2)
+            c.create_text(x, y - alto / 2 - 9, text="REF", fill=CYBER["ok"], font=fuente)
+        if tipo != "ref":
+            c.create_text(x, y + alto / 2 + 16, text=sub, fill=CYBER["tenue"], font=chica,
+                          justify="center")
+    if esq["gira"] is not None:            # flecha de giro junto a la lamina que rota
+        x = xs[esq["gira"]]
+        c.create_arc(x + 12, y - 14, x + 40, y + 14, start=110, extent=280, style="arc",
+                     outline=CYBER["neon2"], width=2)
+        c.create_text(x + 44, y - 16, text="gira", anchor="w", fill=CYBER["neon2"], font=chica)
+    if esq["referencia"] is not None:
+        # El polarimetro de referencia entra y sale del plano de referencia.
+        xr = xs[esq["referencia"]]
+        yb = h - 44
+        c.create_rectangle(xr - paso * 0.75, yb - 16, xr + paso * 0.75, yb + 16,
+                           fill=CYBER["panel"], outline=CYBER["ok"], width=2)
+        c.create_text(xr, yb, text="POLARIMETRO DE\nREFERENCIA", fill=CYBER["ok"], font=chica,
+                      justify="center")
+        c.create_line(xr, yb - 16, xr, y + alto / 2 + 2, fill=CYBER["ok"], dash=(2, 3),
+                      arrow="both")
+        c.create_text(xr + paso * 0.8, yb - 2, anchor="w", fill=CYBER["tenue"], font=chica,
+                      text="montura abatible:\nse pone, se lee,\nse retira")
+    for a, b, texto in esq["llaves"]:
+        color = CYBER["neon"] if "POLARIMETRO" in texto else CYBER["texto"]
+        x0, x1 = xs[a] - paso * 0.4, xs[b] + paso * 0.4
+        yl = 14
+        c.create_line(x0, yl + 8, x0, yl, x1, yl, x1, yl + 8, fill=color)
+        c.create_text((x0 + x1) / 2, yl - 1, text=texto, fill=color, font=chica, anchor="s")
+    c.create_text(w / 2, h - 10, text=esq["nota"], fill=CYBER["tenue"], font=chica)
+
+
 # --- interfaz grafica -------------------------------------------------------
 
 class PolarimetroGUI:
@@ -445,6 +962,14 @@ class PolarimetroGUI:
         self._ultimo_frame: np.ndarray | None = None   # el que se dibujo por ultima vez
         self._ultima_vista: tuple | None = None
         self._cache = {}
+        # Calibracion: la guardada se aplica a las medidas que hagan la misma serie;
+        # sesion_cal junta los estados de referencia mientras se calibra.
+        self.calibracion = cargar_calibracion()
+        self.usar_cal = True
+        self.calibrando = False
+        self.sesion_cal: dict | None = None
+        self.var_metodo_cal = None
+        self._widgets_dinamicos = []
 
         root.title("Polarimetro - camara de polarizacion")
         ancho = min(1200, root.winfo_screenwidth() - 60)
@@ -473,6 +998,14 @@ class PolarimetroGUI:
 
     def _pantalla_metodos(self) -> None:
         """Menu de metodos. Es la pantalla de entrada del programa."""
+        from tkinter import messagebox
+        ses = self.sesion_cal
+        if ses and ses["estados"] and not ses.get("calculada") and not messagebox.askyesno(
+                "Calibracion sin terminar",
+                f"Hay {len(self.sesion_cal['estados'])} estados de referencia guardados "
+                "y la calibracion no se calculo.\n¿Descartarlos y volver al menu?"):
+            return
+        self.calibrando, self.sesion_cal = False, None
         self.detener()
         self._limpiar()
         ttk = self.ttk
@@ -493,7 +1026,15 @@ class PolarimetroGUI:
         ttk.Button(caja, text="Metodo dinamico\ncuarto de onda rotante y polarizador lineal",
                    command=self._pantalla_config_dinamico).pack(fill="x", ipady=8)
         ttk.Label(caja, text="analisis de Fourier de la señal modulada",
+                  foreground=CYBER["tenue"], font=("Consolas", 8)).pack(pady=(2, 14))
+
+        ttk.Button(caja, text="Calibracion con polarimetro\nde referencia (laser 632.8 nm)",
+                   command=self._pantalla_config_calibracion).pack(fill="x", ipady=8)
+        ttk.Label(caja, text="matriz del instrumento medida con estados conocidos",
                   foreground=CYBER["tenue"], font=("Consolas", 8)).pack(pady=(2, 0))
+        ttk.Label(caja, text=describir_calibracion(self.calibracion), justify="center",
+                  foreground=CYBER["ok"] if self.calibracion else CYBER["tenue"],
+                  font=("Consolas", 8)).pack(pady=(14, 0))
 
     def _metodo_estatico(self) -> None:
         self.metodo, self.pasos, self.angulos = "estatico", PASOS_ESTATICO, None
@@ -501,11 +1042,44 @@ class PolarimetroGUI:
 
     # --- pantalla 2b: configuracion del metodo dinamico ---
 
+    def _campos_dinamicos(self, caja, fila: int) -> int:
+        """Los campos de la serie dinamica, en caja desde la fila dada. Devuelve la siguiente.
+
+        Los comparten la medida dinamica y la calibracion, que tiene que hacer
+        exactamente la misma serie que despues va a corregir.
+        """
+        tk, ttk = self.tk, self.ttk
+        self.var_tomas = tk.StringVar(value="16")
+        self.var_inicio = tk.StringVar(value="0")
+        self.var_recorrido = tk.StringVar(value="360")
+        self.var_retardo = tk.StringVar(value=f"{RETARDO_QWP:g}")
+        self._widgets_dinamicos = []
+        filas = (("Numero de tomas", ttk.Spinbox(caja, from_=4, to=360, width=8,
+                                                 textvariable=self.var_tomas)),
+                 ("Angulo inicial de la lamina (grados)",
+                  ttk.Entry(caja, width=10, textvariable=self.var_inicio)),
+                 ("Recorrido total (grados)",
+                  ttk.Combobox(caja, width=8, state="readonly", textvariable=self.var_recorrido,
+                               values=[f"{r:g}" for r in RECORRIDOS])),
+                 ("Retardo nominal de la lamina (grados)",
+                  ttk.Entry(caja, width=10, textvariable=self.var_retardo)))
+        for i, (texto, w) in enumerate(filas, start=fila):
+            ttk.Label(caja, text=texto).grid(row=i, column=0, sticky="w", pady=3)
+            w.grid(row=i, column=1, sticky="w", padx=(12, 0), pady=3)
+            self._widgets_dinamicos.append(w)
+        self.lbl_config = ttk.Label(caja, text="", font=("Consolas", 9), justify="left",
+                                    wraplength=440)
+        self.lbl_config.grid(row=fila + 4, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        for v in (self.var_tomas, self.var_inicio, self.var_recorrido, self.var_retardo):
+            v.trace_add("write", lambda *_a: self._revisar_config())
+        return fila + 5
+
     def _pantalla_config_dinamico(self) -> None:
         """Cuantas tomas, desde que angulo y cuanto gira la lamina."""
-        tk, ttk = self.tk, self.ttk
+        ttk = self.ttk
         self.detener()
         self._limpiar()
+        self.var_metodo_cal = None
         caja = ttk.Frame(self.contenedor, padding=30)
         caja.place(relx=0.5, rely=0.5, anchor="center")
         ttk.Label(caja, text="METODO DINAMICO", font=("Consolas", 16, "bold"),
@@ -514,35 +1088,18 @@ class PolarimetroGUI:
                              "orden del haz: luz -> cuarto de onda -> polarizador -> camara",
                   foreground=CYBER["tenue"], font=("Consolas", 9), justify="left"
                   ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 16))
-
-        self.var_tomas = tk.StringVar(value="16")
-        self.var_inicio = tk.StringVar(value="0")
-        self.var_recorrido = tk.StringVar(value="360")
-        self.var_retardo = tk.StringVar(value=f"{RETARDO_QWP:g}")
-        filas = (("Numero de tomas", ttk.Spinbox(caja, from_=4, to=360, width=8,
-                                                 textvariable=self.var_tomas)),
-                 ("Angulo inicial de la lamina (grados)",
-                  ttk.Entry(caja, width=10, textvariable=self.var_inicio)),
-                 ("Recorrido total (grados)",
-                  ttk.Combobox(caja, width=8, state="readonly", textvariable=self.var_recorrido,
-                               values=[f"{r:g}" for r in RECORRIDOS])),
-                 ("Retardo de la lamina (grados)",
-                  ttk.Entry(caja, width=10, textvariable=self.var_retardo)))
-        for i, (texto, w) in enumerate(filas, start=2):
-            ttk.Label(caja, text=texto).grid(row=i, column=0, sticky="w", pady=3)
-            w.grid(row=i, column=1, sticky="w", padx=(12, 0), pady=3)
-
-        self.lbl_config = ttk.Label(caja, text="", font=("Consolas", 9), justify="left",
-                                    wraplength=520)
-        self.lbl_config.grid(row=6, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        sig = self._campos_dinamicos(caja, 2)
+        lienzo = self.tk.Canvas(caja, width=660, height=210, background=CYBER["hundido"],
+                                highlightthickness=1, highlightbackground=CYBER["borde"])
+        lienzo.grid(row=sig, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        lienzo.bind("<Configure>", lambda _e: dibujar_esquema(lienzo, "dinamico"))
+        sig += 1
         fila = ttk.Frame(caja)
-        fila.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+        fila.grid(row=sig, column=0, columnspan=2, sticky="ew", pady=(16, 0))
         ttk.Button(fila, text="< volver", command=self._pantalla_metodos).pack(side="left")
         self.btn_comenzar = ttk.Button(fila, text="Comenzar la serie", style="Neon.TButton",
                                        command=self._comenzar_dinamico)
         self.btn_comenzar.pack(side="right")
-        for v in (self.var_tomas, self.var_inicio, self.var_recorrido, self.var_retardo):
-            v.trace_add("write", lambda *_a: self._revisar_config())
         self._revisar_config()
 
     def _leer_config(self) -> tuple[np.ndarray, float, str]:
@@ -565,7 +1122,20 @@ class PolarimetroGUI:
                          f"{tomas_validas_cercanas(n, recorrido, inicio, retardo)} tomas.")
         return angulos, retardo, problema
 
+    def _calibrando_estatico(self) -> bool:
+        var = getattr(self, "var_metodo_cal", None)
+        return var is not None and var.get().startswith("estatico")
+
     def _revisar_config(self) -> None:
+        if self._calibrando_estatico():
+            for w in self._widgets_dinamicos:
+                w.state(["disabled"])
+            self.lbl_config.config(text="4 medidas por estado de referencia, las del metodo "
+                                        "estatico", foreground=CYBER["texto"])
+            self.btn_comenzar.config(state="normal")
+            return
+        for w in self._widgets_dinamicos:
+            w.state(["!disabled"])
         angulos, _retardo, problema = self._leer_config()
         if problema:
             self.lbl_config.config(text=problema, foreground=CYBER["alerta"])
@@ -590,6 +1160,119 @@ class PolarimetroGUI:
         self.pasos = pasos_dinamicos(angulos)
         self._pantalla_medida()
 
+    # --- pantalla 2c: calibracion con polarimetro de referencia ---
+
+    def _pantalla_config_calibracion(self) -> None:
+        """Esquema del montaje, los pasos en orden y la serie que se va a calibrar."""
+        tk, ttk = self.tk, self.ttk
+        self.detener()
+        self._limpiar()
+        self.calibrando, self.sesion_cal = False, None
+
+        izq = ttk.Frame(self.contenedor, padding=(16, 12, 8, 12))
+        izq.pack(side="left", fill="y")
+        ttk.Label(izq, text="CALIBRACION", font=("Consolas", 16, "bold"),
+                  foreground=CYBER["neon"]).grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(izq, text="con polarimetro de punto de referencia\n"
+                            "la camara mide la misma serie que va a corregir",
+                  foreground=CYBER["tenue"], font=("Consolas", 9), justify="left"
+                  ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 12))
+
+        ttk.Label(izq, text="Serie a calibrar").grid(row=2, column=0, sticky="w", pady=3)
+        self.var_metodo_cal = tk.StringVar(value="dinamico (lamina rotante)")
+        combo = ttk.Combobox(izq, width=24, state="readonly", textvariable=self.var_metodo_cal,
+                             values=["dinamico (lamina rotante)", "estatico (4 medidas)"])
+        combo.grid(row=2, column=1, sticky="w", padx=(12, 0), pady=3)
+        sig = self._campos_dinamicos(izq, 3)
+        self.var_metodo_cal.trace_add("write", lambda *_a: (self._revisar_config(),
+                                                            self._redibujar_esquema()))
+
+        ttk.Label(izq, text="Polarimetro de referencia", font=("Consolas", 9, "bold"),
+                  foreground=CYBER["neon2"]).grid(row=sig, column=0, columnspan=2,
+                                                  sticky="w", pady=(14, 2))
+        self.var_desfase = tk.StringVar(value="0")
+        ttk.Label(izq, text="Desfase de azimut (grados)").grid(row=sig + 1, column=0,
+                                                              sticky="w", pady=3)
+        ttk.Entry(izq, width=10, textvariable=self.var_desfase).grid(
+            row=sig + 1, column=1, sticky="w", padx=(12, 0), pady=3)
+        self.var_invertir = tk.BooleanVar(value=False)
+        ttk.Checkbutton(izq, text="invertir S3 (convencion de giro contraria)",
+                        variable=self.var_invertir).grid(row=sig + 2, column=0, columnspan=2,
+                                                         sticky="w", pady=3)
+        ttk.Label(izq, text="se restan/corrigen en cada lectura (paso 3)",
+                  foreground=CYBER["tenue"], font=("Consolas", 8)
+                  ).grid(row=sig + 3, column=0, columnspan=2, sticky="w")
+
+        fila = ttk.Frame(izq)
+        fila.grid(row=sig + 4, column=0, columnspan=2, sticky="ew", pady=(18, 0))
+        ttk.Button(fila, text="< volver", command=self._pantalla_metodos).pack(side="left")
+        self.btn_comenzar = ttk.Button(fila, text="Comenzar calibracion", style="Neon.TButton",
+                                       command=self._comenzar_calibracion)
+        self.btn_comenzar.pack(side="right")
+        ttk.Label(izq, text=describir_calibracion(self.calibracion), justify="left",
+                  foreground=CYBER["tenue"], font=("Consolas", 8)
+                  ).grid(row=sig + 5, column=0, columnspan=2, sticky="w", pady=(12, 0))
+
+        der = ttk.Frame(self.contenedor, padding=(8, 12, 16, 12))
+        der.pack(side="right", fill="both", expand=True)
+        ttk.Label(der, text="ESQUEMA DEL MONTAJE", font=("Consolas", 9, "bold"),
+                  foreground=CYBER["neon2"]).pack(anchor="w")
+        self.canvas_esquema = tk.Canvas(der, height=250, background=CYBER["hundido"],
+                                        highlightthickness=1, highlightbackground=CYBER["borde"])
+        self.canvas_esquema.pack(fill="x", pady=(4, 10))
+        self.canvas_esquema.bind("<Configure>", lambda _e: self._redibujar_esquema())
+        ttk.Label(der, text="PASOS, EN ORDEN", font=("Consolas", 9, "bold"),
+                  foreground=CYBER["neon2"]).pack(anchor="w")
+        marco = ttk.Frame(der)
+        marco.pack(fill="both", expand=True, pady=(4, 0))
+        texto = tk.Text(marco, wrap="word", font=("Consolas", 9), background=CYBER["panel"],
+                        foreground=CYBER["texto"], relief="flat", padx=10, pady=8,
+                        highlightthickness=0)
+        barra = ttk.Scrollbar(marco, orient="vertical", command=texto.yview)
+        texto.configure(yscrollcommand=barra.set)
+        barra.pack(side="right", fill="y")
+        texto.pack(side="left", fill="both", expand=True)
+        texto.tag_configure("titulo", foreground=CYBER["neon"], font=("Consolas", 10, "bold"))
+        texto.tag_configure("tenue", foreground=CYBER["tenue"])
+        for n, (titulo, detalle) in enumerate(PASOS_CALIBRACION, start=1):
+            texto.insert("end", f"{n}. {titulo}\n", "titulo")
+            texto.insert("end", detalle + "\n\n")
+        texto.insert("end", "Estados sugeridos y como armarlos\n", "titulo")
+        for nombre, como in ESTADOS_SUGERIDOS:
+            texto.insert("end", f"  {nombre:9s}{como}\n")
+        texto.insert("end", "\nCon H, V, +45, -45 y R solos hay ambiguedad (los cuatro lineales "
+                            "viven en un plano): hace falta L. Con 7 estados el informe trae "
+                            "ademas validacion cruzada.\n", "tenue")
+        texto.config(state="disabled")
+        self._revisar_config()
+
+    def _redibujar_esquema(self) -> None:
+        c = getattr(self, "canvas_esquema", None)
+        if c is not None and c.winfo_exists():
+            dibujar_esquema(c, "calibracion-estatico" if self._calibrando_estatico()
+                            else "calibracion-dinamico")
+
+    def _comenzar_calibracion(self) -> None:
+        from tkinter import messagebox
+        try:
+            desfase = float(self.var_desfase.get().replace(",", "."))
+        except ValueError:
+            messagebox.showerror("Desfase", "El desfase de azimut tiene que ser un numero.")
+            return
+        if self._calibrando_estatico():
+            self.metodo, self.pasos, self.angulos = "estatico", PASOS_ESTATICO, None
+            self.retardo = RETARDO_QWP
+        else:
+            angulos, retardo, problema = self._leer_config()
+            if problema:
+                return
+            self.metodo, self.angulos, self.retardo = "dinamico", angulos, retardo
+            self.pasos = pasos_dinamicos(angulos)
+        self.calibrando = True
+        self.sesion_cal = {"estados": [], "intensidades": [], "nombres": [],
+                           "desfase": desfase, "invertir": bool(self.var_invertir.get())}
+        self._pantalla_medida()
+
     # --- pantalla 3: guia de medida, para los dos metodos ---
 
     def _pantalla_medida(self) -> None:
@@ -609,8 +1292,9 @@ class PolarimetroGUI:
 
         ttk.Button(izq, text="< volver a los metodos",
                    command=self._pantalla_metodos).pack(fill="x")
-        ttk.Label(izq, text=(f"METODO DINAMICO  {len(self.pasos)} tomas"
-                             if self.metodo == "dinamico" else "METODO ESTATICO  4 medidas"),
+        titulo = (f"METODO DINAMICO  {len(self.pasos)} tomas"
+                  if self.metodo == "dinamico" else "METODO ESTATICO  4 medidas")
+        ttk.Label(izq, text=("CALIBRACION - " if self.calibrando else "") + titulo,
                   font=("Consolas", 9, "bold"), foreground=CYBER["neon2"]
                   ).pack(anchor="w", pady=(6, 0))
 
@@ -655,12 +1339,26 @@ class PolarimetroGUI:
                   font=("Consolas", 8), foreground=CYBER["tenue"], justify="left",
                   wraplength=280
                   ).pack(anchor="w", pady=(8, 0))
+        ttk.Button(f, text="Ver esquema del montaje", command=self._ventana_esquema).pack(
+            fill="x", pady=(6, 0))
 
         self.btn_tomar = ttk.Button(izq, text="Tomar fotografia", style="Neon.TButton",
                                     command=self.tomar)
         self.btn_tomar.pack(fill="x", pady=(8, 0))
         self.btn_repetir = ttk.Button(izq, text="Repetir este dato", command=self.repetir)
         self.btn_repetir.pack(fill="x", pady=(4, 0))
+
+        self.var_usar_cal = tk.BooleanVar(value=self.usar_cal)
+        if self.calibrando:
+            self._panel_calibracion(izq)
+        elif calibracion_aplica(self.calibracion, self.metodo, self.angulos):
+            f = ttk.LabelFrame(izq, text="Calibracion", padding=6)
+            f.pack(fill="x", pady=(8, 0))
+            ttk.Checkbutton(f, text="Usar calibracion", variable=self.var_usar_cal,
+                            command=self._cambiar_usar_cal).pack(anchor="w")
+            ttk.Label(f, text=describir_calibracion(self.calibracion), font=("Consolas", 8),
+                      foreground=CYBER["tenue"], justify="left", wraplength=280
+                      ).pack(anchor="w", pady=(4, 0))
 
         f = ttk.LabelFrame(izq, text="Serie", padding=6)
         f.pack(fill="both", pady=(8, 0))
@@ -672,8 +1370,10 @@ class PolarimetroGUI:
             self.tabla.column(c, width=a, anchor="w")
         self.tabla.pack(fill="both", expand=True)
 
+        self.btn_exportar = None
         f = ttk.LabelFrame(izq, text="Exportar", padding=6)
-        f.pack(fill="x", pady=(8, 0))
+        if not self.calibrando:
+            f.pack(fill="x", pady=(8, 0))
         fila = ttk.Frame(f)
         fila.pack(fill="x")
         ttk.Label(fila, text="fotos en").pack(side="left")
@@ -891,7 +1591,10 @@ class PolarimetroGUI:
                          f"{paso.formula}")
         self.btn_tomar.config(state="disabled" if listo else "normal")
         self.btn_repetir.config(state="normal" if self.medidas else "disabled")
-        self.btn_exportar.config(state="normal" if listo else "disabled")
+        if self.btn_exportar is not None and not self.calibrando:
+            self.btn_exportar.config(state="normal" if listo else "disabled")
+        if self.calibrando:
+            self._refrescar_cal()
 
         self.tabla.delete(*self.tabla.get_children())
         for i, paso in enumerate(self.pasos):
@@ -957,6 +1660,11 @@ class PolarimetroGUI:
         i1, i2, i3 = (self.medidas[n] for n in (1, 2, 3))
         completa = 4 in self.medidas
         i4 = self.medidas[4] if completa else 0.5 * (i1 + i3)   # S3 = 0
+        if completa and self._cal_activa():
+            stokes, _res = stokes_con_matriz([i1, i2, i3, i4], self.calibracion["matriz"])
+            self.params = parametros(stokes)
+            self._mostrar_resumen("completa, calibrada")
+            return
         self.params = parametros(stokes_desde_intensidades(i1, i2, i3, i4))
         self._mostrar_resumen("completa: S0..S3 con circular" if completa
                               else "parcial: falta la medida 4, S3 = 0")
@@ -975,13 +1683,23 @@ class PolarimetroGUI:
                 text=f"{len(tomadas)} de {len(self.pasos)} tomas: todavia no alcanzan "
                      "para separar S0..S3", foreground=CYBER["tenue"])
             return
-        stokes, residuo = stokes_dinamico([self.medidas[n] for n in tomadas], angulos,
-                                          self.retardo)
+        fotos = [self.medidas[n] for n in tomadas]
+        calibrada = False
+        if self._cal_activa():
+            w = np.asarray(self.calibracion["matriz"])[[n - 1 for n in tomadas]]
+            sv = np.linalg.svd(w, compute_uv=False)
+            calibrada = sv[-1] > sv[0] / COND_MAX
+        if calibrada:
+            stokes, residuo = stokes_con_matriz(fotos, w)
+        else:
+            stokes, residuo = stokes_dinamico(fotos, angulos, self.retardo)
         self.params = parametros(stokes)
         val = self._pixeles_con_senal()
         res = float(np.nanmean(residuo[val])) if val is not None and val.any() else 0.0
         texto = ("completa" if len(tomadas) == len(self.pasos)
                  else f"parcial: {len(tomadas)} de {len(self.pasos)} tomas")
+        if calibrada:
+            texto += ", calibrada"
         aviso = (f"\nresiduo del ajuste {res * 100:.1f}%: revisa los angulos de la lamina "
                  "o si la luz cambio" if res > UMBRAL_RESIDUO else "")
         self._mostrar_resumen(f"{texto}, residuo {res * 100:.1f}%", aviso)
@@ -1007,6 +1725,225 @@ class PolarimetroGUI:
         self.lbl_pol.config(
             text=f"DOLP medio {dolp:.3f}   azimut medio {azim:.1f} deg\n{estado}{aviso}",
             foreground=CYBER["alerta"] if aviso else CYBER["tenue"])
+
+    # --- calibracion: estados de referencia ---
+
+    def _montaje_actual(self) -> str:
+        return ("calibracion-" if self.calibrando else "") + self.metodo
+
+    def _ventana_esquema(self) -> None:
+        """El esquema del montaje de esta serie, en una ventana aparte que puede quedar abierta."""
+        tk = self.tk
+        top = tk.Toplevel(self.root)
+        top.title("Esquema del montaje")
+        top.configure(background=CYBER["fondo"])
+        top.geometry("940x320")
+        lienzo = tk.Canvas(top, background=CYBER["hundido"], highlightthickness=0)
+        lienzo.pack(fill="both", expand=True, padx=8, pady=8)
+        montaje = self._montaje_actual()
+        lienzo.bind("<Configure>", lambda _e: dibujar_esquema(lienzo, montaje))
+        self.win_esquema = top
+
+    def _cal_activa(self) -> bool:
+        """Las medidas usan la W calibrada si hay una de esta misma serie y se pidio."""
+        return (not self.calibrando and self.usar_cal
+                and calibracion_aplica(self.calibracion, self.metodo, self.angulos))
+
+    def _cambiar_usar_cal(self) -> None:
+        self.usar_cal = bool(self.var_usar_cal.get())
+        self._recalcular()
+
+    def _panel_calibracion(self, izq) -> None:
+        """Lectura del polarimetro de referencia y botones para juntar los estados."""
+        tk, ttk = self.tk, self.ttk
+        f = ttk.LabelFrame(izq, text="Estado de referencia", padding=6)
+        f.pack(fill="x", pady=(8, 0))
+        self.lbl_cal_estado = ttk.Label(f, text="", font=("Consolas", 10, "bold"),
+                                        foreground=CYBER["neon"], justify="left", wraplength=280)
+        self.lbl_cal_estado.pack(anchor="w")
+        self.lbl_cal_como = ttk.Label(f, text="", font=("Consolas", 8), foreground=CYBER["tenue"],
+                                      justify="left", wraplength=280)
+        self.lbl_cal_como.pack(anchor="w", pady=(2, 6))
+        ttk.Label(f, text="lectura del polarimetro de referencia:",
+                  font=("Consolas", 8)).pack(anchor="w")
+        rejilla = ttk.Frame(f)
+        rejilla.pack(fill="x", pady=(2, 0))
+        self.var_ref_azimut = tk.StringVar()
+        self.var_ref_elip = tk.StringVar()
+        self.var_ref_dop = tk.StringVar(value="1")
+        for i, (texto, var) in enumerate((("azimut (grados)", self.var_ref_azimut),
+                                          ("elipticidad (grados)", self.var_ref_elip),
+                                          ("DOP (0 a 1)", self.var_ref_dop))):
+            ttk.Label(rejilla, text=texto, font=("Consolas", 8)).grid(row=i, column=0,
+                                                                     sticky="w", pady=1)
+            ttk.Entry(rejilla, width=9, textvariable=var).grid(row=i, column=1, sticky="e",
+                                                               padx=(8, 0), pady=1)
+        rejilla.columnconfigure(1, weight=1)
+        self.btn_guardar_estado = ttk.Button(f, text="Guardar estado", style="Neon.TButton",
+                                             command=self._guardar_estado_cal)
+        self.btn_guardar_estado.pack(fill="x", pady=(6, 0))
+        self.btn_descartar_estado = ttk.Button(f, text="Descartar el ultimo estado",
+                                               command=self._descartar_estado_cal)
+        self.btn_descartar_estado.pack(fill="x", pady=(4, 0))
+        self.btn_calcular_cal = ttk.Button(f, text="Calcular calibracion",
+                                           command=self._calcular_calibracion)
+        self.btn_calcular_cal.pack(fill="x", pady=(4, 0))
+        self.lbl_cal = ttk.Label(f, text="", font=("Consolas", 8), justify="left",
+                                 wraplength=280)
+        self.lbl_cal.pack(anchor="w", pady=(6, 0))
+        self.lbl_cal_aviso = ttk.Label(f, text="", font=("Consolas", 8), justify="left",
+                                       wraplength=280, foreground=CYBER["alerta"])
+        self.lbl_cal_aviso.pack(anchor="w")
+
+    def _refrescar_cal(self) -> None:
+        ses = self.sesion_cal
+        k = len(ses["estados"])
+        listo = len(self.medidas) == len(self.pasos)
+        nombre, como = (ESTADOS_SUGERIDOS[k] if k < len(ESTADOS_SUGERIDOS)
+                        else ("extra", "cualquier otro estado: eliptico, lineal a 22.5..."))
+        self.lbl_cal_estado.config(text=f"ESTADO {k + 1}: {nombre}")
+        self.lbl_cal_como.config(
+            text=f"sugerido: {como}\n1) mide con el polarimetro de referencia  2) retiralo  "
+                 "3) toma la serie de la camara  4) escribe la lectura y guarda")
+        if listo:
+            self.lbl_montaje.config(text="Serie completa para este estado.\nEscribe la lectura "
+                                         "del polarimetro de referencia y pulsa 'Guardar estado'.")
+        self.btn_guardar_estado.config(state="normal" if listo else "disabled")
+        self.btn_descartar_estado.config(state="normal" if k else "disabled")
+        problema = (problema_de_estados(ses["estados"]) if k
+                    else f"faltan estados: minimo {MIN_ESTADOS_CAL}, recomendados 7")
+        self.btn_calcular_cal.config(state="disabled" if problema else "normal")
+        lista = "\n".join(f"  {n}: az {psi:.1f}  elip {chi:+.1f}  DOP {dop:.3f}"
+                          for n, (psi, chi, dop) in zip(ses["nombres"],
+                                                        (_lectura(x) for x in ses["estados"])))
+        cierre = problema or ("listo para calcular" + (
+            "" if k >= 7 else "\n(con 7 o mas estados se hace validacion cruzada)"))
+        self.lbl_cal.config(text=(f"guardados {k} (en ejes de la camara):\n{lista}\n\n"
+                                  if k else "") + cierre,
+                            foreground=CYBER["tenue"] if problema else CYBER["ok"])
+
+    def _guardar_estado_cal(self) -> None:
+        from tkinter import messagebox
+        ses = self.sesion_cal
+        try:
+            leer = lambda v: float(v.get().replace(",", "."))     # noqa: E731
+            s = stokes_de_lectura(leer(self.var_ref_azimut), leer(self.var_ref_elip),
+                                  leer(self.var_ref_dop), ses["desfase"], ses["invertir"])
+        except ValueError as e:
+            messagebox.showerror("Lectura de referencia",
+                                 f"Revisa azimut, elipticidad y DOP.\n{e}")
+            return
+        try:
+            medias, aviso = intensidades_del_haz([self.medidas[p.n] for p in self.pasos])
+        except ValueError as e:
+            messagebox.showerror("Serie sin luz", str(e))
+            return
+        if aviso and not messagebox.askyesno("Saturacion", f"{aviso}.\n¿Guardar este estado igual?"):
+            return
+        k = len(ses["estados"])
+        ses["nombres"].append(ESTADOS_SUGERIDOS[k][0] if k < len(ESTADOS_SUGERIDOS)
+                              else f"extra {k + 1}")
+        ses["estados"].append(s)
+        ses["intensidades"].append(medias)
+        ses["calculada"] = False
+        self.var_ref_azimut.set("")
+        self.var_ref_elip.set("")
+        self.lbl_cal_aviso.config(text=aviso)
+        self.medidas.clear()
+        self.paso_actual = 0
+        self._recalcular()
+        self._refrescar_paso()
+
+    def _descartar_estado_cal(self) -> None:
+        ses = self.sesion_cal
+        if ses["estados"]:
+            for clave in ("estados", "intensidades", "nombres"):
+                ses[clave].pop()
+            ses["calculada"] = False
+        self._refrescar_paso()
+
+    def _calcular_calibracion(self) -> None:
+        from tkinter import messagebox
+        ses = self.sesion_cal
+        self.root.config(cursor="watch")
+        self.root.update_idletasks()
+        try:
+            cam = self.cam
+            camara = (f"{cam.marca} {cam.model} {getattr(cam, 'serie', '')}".strip()
+                      if cam is not None else "")
+            cal = crear_calibracion(self.metodo, self.angulos, self.retardo,
+                                    ses["intensidades"], ses["estados"], ses["nombres"], camara)
+            cal["desfase_referencia"] = ses["desfase"]
+            cal["invertir_s3"] = ses["invertir"]
+            informe = informe_calibracion(ses["intensidades"], ses["estados"], cal["matriz"],
+                                          matriz_nominal(self.metodo, self.angulos, self.retardo))
+        except (ValueError, np.linalg.LinAlgError) as e:
+            messagebox.showerror("No se pudo calibrar", str(e))
+            return
+        finally:
+            self.root.config(cursor="")
+        ruta = None
+        try:
+            ruta = guardar_calibracion(cal)
+        except OSError as e:
+            messagebox.showerror("No se pudo guardar la calibracion", str(e))
+        ses["calculada"] = True
+        self.calibracion = cal
+        self._pantalla_resultado_cal(cal, informe, ruta)
+
+    def _pantalla_resultado_cal(self, cal: dict, informe: list[dict], ruta) -> None:
+        tk, ttk = self.tk, self.ttk
+        self.detener()
+        self._limpiar()
+        marco = ttk.Frame(self.contenedor, padding=16)
+        marco.pack(fill="both", expand=True)
+        ttk.Label(marco, text="RESULTADO DE LA CALIBRACION", font=("Consolas", 16, "bold"),
+                  foreground=CYBER["neon"]).pack(anchor="w")
+        ttk.Label(marco, text=describir_calibracion(cal)
+                  + (f"\nguardada y activa: {ruta}" if ruta else "\nNO se pudo guardar"),
+                  foreground=CYBER["ok"] if ruta else CYBER["alerta"], font=("Consolas", 9),
+                  justify="left").pack(anchor="w", pady=(4, 8))
+        fila = ttk.Frame(marco)
+        fila.pack(side="bottom", fill="x", pady=(10, 0))
+        ttk.Button(fila, text="< medir mas estados", command=self._pantalla_medida).pack(side="left")
+        ttk.Button(fila, text="Ir al menu", command=self._pantalla_metodos).pack(side="left",
+                                                                                padx=(6, 0))
+        ttk.Button(fila, text="Exportar copia...",
+                   command=lambda: self._exportar_calibracion(cal, informe)).pack(side="left",
+                                                                                  padx=(6, 0))
+        ttk.Button(fila, text="Medir con esta calibracion", style="Neon.TButton",
+                   command=self._medir_calibrado).pack(side="right")
+        caja = ttk.Frame(marco)
+        caja.pack(fill="both", expand=True)
+        texto = tk.Text(caja, wrap="none", font=("Consolas", 9), background=CYBER["panel"],
+                        foreground=CYBER["texto"], relief="flat", padx=10, pady=8,
+                        highlightthickness=0)
+        barra = ttk.Scrollbar(caja, orient="vertical", command=texto.yview)
+        texto.configure(yscrollcommand=barra.set)
+        barra.pack(side="right", fill="y")
+        texto.pack(side="left", fill="both", expand=True)
+        texto.insert("end", texto_informe(cal, informe))
+        texto.config(state="disabled")
+
+    def _medir_calibrado(self) -> None:
+        self.calibrando, self.sesion_cal = False, None
+        self.usar_cal = True
+        self._pantalla_medida()
+
+    def _exportar_calibracion(self, cal: dict, informe: list[dict]) -> None:
+        from tkinter import filedialog, messagebox
+        carpeta = filedialog.askdirectory(title="Carpeta donde copiar la calibracion")
+        if not carpeta:
+            return
+        sello = time.strftime("%Y%m%d_%H%M%S")
+        try:
+            j = guardar_calibracion(cal, Path(carpeta) / f"calibracion_{sello}.json")
+            t = Path(carpeta) / f"calibracion_{sello}_informe.txt"
+            t.write_text(texto_informe(cal, informe), encoding="utf-8")
+        except OSError as e:
+            messagebox.showerror("No se pudo exportar", str(e))
+            return
+        messagebox.showinfo("Exportado", f"{j.name}\n{t.name}")
 
     # --- modos de visualizacion ---
 
@@ -1214,7 +2151,10 @@ class PolarimetroGUI:
         try:
             extra = ({"angulo_qwp_deg": self.angulos,
                       "retardo_deg": np.float64(self.retardo)}
-                     if self.metodo == "dinamico" else None)
+                     if self.metodo == "dinamico" else {})
+            if self._cal_activa():
+                # Queda dicho con que W salieron los Stokes.
+                extra["matriz_calibracion"] = np.asarray(self.calibracion["matriz"])
             escritos = exportar(Path(carpeta), self.medidas, self.params,
                                 self.var_formato.get(), extra)
         except (ValueError, OSError) as e:
@@ -1624,6 +2564,214 @@ def test_exportar_guarda_los_angulos_de_la_lamina(tmp_path):
 def test_todos_los_formatos_de_foto_son_validos():
     """El combo de exportacion no debe ofrecer nada que save_frame_as rechace."""
     assert {".npy", ".tiff", ".png", ".jpg"} <= set(FORMATOS)
+
+
+# --- tests de la calibracion ---------------------------------------------------
+
+def _instrumento_real(angulos, retardo=84.0, desfase_lamina=3.0, polarizador=-2.0, ganancia=50.0):
+    """W de un polarimetro imperfecto, armada con el producto de Mueller."""
+    return ganancia * np.array([(mueller_polarizador(polarizador)
+                                 @ mueller_retardador(t + desfase_lamina, retardo))[0]
+                                for t in angulos])
+
+
+ESTADOS_CAL = [stokes_de_lectura(a, e, d) for a, e, d in
+               ((0, 0, 1), (90, 0, 1), (45, 0, 1), (135, 0, 1), (0, 45, 1), (0, -45, 1),
+                (22, 20, 0.97))]
+
+
+def _series(w, estados, potencias):
+    return np.array([p * (w @ s) for p, s in zip(potencias, estados)])
+
+
+def _aprox(x, tol=1e-6):
+    import pytest
+    return pytest.approx(x, abs=tol)
+
+
+def test_la_matriz_nominal_del_estatico_es_la_inversion_cerrada():
+    w = matriz_nominal("estatico")
+    for nombre, s in ESTADOS.items():
+        assert np.allclose(np.linalg.pinv(w) @ np.array(_medir(s)), s), nombre
+    assert np.allclose(matriz_nominal("dinamico", [0, 30]), matriz_dinamica([0, 30]))
+
+
+def test_la_lectura_del_polarimetro_pasa_a_stokes_en_ejes_de_la_camara():
+    import pytest
+    assert np.allclose(stokes_de_lectura(0, 0), ESTADOS["lineal horizontal"])
+    assert np.allclose(stokes_de_lectura(45, 0), ESTADOS["lineal +45"])
+    assert np.allclose(stokes_de_lectura(0, 45), ESTADOS["circular derecha"])
+    assert np.allclose(stokes_de_lectura(0, 45, invertir_s3=True), ESTADOS["circular izquierda"])
+    # Un polarimetro girado 5 grados lee 50 lo que para la camara esta a 45.
+    assert np.allclose(stokes_de_lectura(50, 0, desfase_deg=5), ESTADOS["lineal +45"])
+    assert np.allclose(stokes_de_lectura(30, 10, 0.5)[1:], 0.5 * stokes_de_lectura(30, 10)[1:])
+    with pytest.raises(ValueError):
+        stokes_de_lectura(0, 50)
+    with pytest.raises(ValueError):
+        stokes_de_lectura(0, 0, 1.5)
+
+
+def test_la_convencion_de_s3_es_la_del_resto_del_programa():
+    # Lo que dicen los pasos: P_gen a 0 y eje rapido a +45 da S3 > 0.
+    s = mueller_retardador(45, 90) @ np.array(ESTADOS["lineal horizontal"], dtype=float)
+    assert np.allclose(s, ESTADOS["circular derecha"])
+
+
+def test_hacen_falta_estados_que_no_dejen_ambiguedad():
+    h, v, p45, m45, r, l, _eli = ESTADOS_CAL
+    assert "al menos" in problema_de_estados([h, v, p45, r])
+    assert "no separan" in problema_de_estados([h, v, p45, m45, (1, 0.5, 0.5, 0)])
+    # Los cuatro lineales viven en un plano: con un solo circular la escala de ese
+    # plano se confunde con la potencia de cada estado.
+    assert "potencia" in problema_de_estados([h, v, p45, m45, r])
+    assert problema_de_estados([h, v, p45, m45, r, l]) == ""
+    assert problema_de_estados(ESTADOS_CAL) == ""
+
+
+def test_la_calibracion_recupera_el_instrumento_sin_conocer_las_potencias():
+    ang = angulos_dinamicos(16)
+    w_real = _instrumento_real(ang)
+    potencias = np.array([1.0, 0.4, 2.2, 1.3, 0.8, 1.1, 0.6])
+    w, a, residuo = ajustar_instrumento(_series(w_real, ESTADOS_CAL, potencias), ESTADOS_CAL)
+    assert residuo < 1e-9
+    escala = potencias.mean()        # la escala queda fijada con potencia media 1
+    assert np.allclose(w, w_real * escala, rtol=1e-7, atol=1e-7)
+    assert np.allclose(a, potencias / escala)
+
+
+def test_la_calibracion_corrige_lo_que_el_modelo_ideal_sesga():
+    ang = angulos_dinamicos(16)
+    w_real = _instrumento_real(ang)
+    w = ajustar_instrumento(_series(w_real, ESTADOS_CAL, np.ones(7)), ESTADOS_CAL)[0]
+    nuevo = stokes_de_lectura(70, -12, 0.9)          # no se uso al calibrar
+    i = 0.7 * (w_real @ nuevo)
+    nominal = stokes_dinamico(i, ang)[0]
+    calibrado = stokes_con_matriz(i, w)[0]
+    assert error_en_esfera(nominal, nuevo) > 3.0
+    assert error_en_esfera(calibrado, nuevo) < 1e-6
+    assert float(parametros(calibrado)["DOP"]) == _aprox(0.9)
+
+
+def test_la_calibracion_funciona_pixel_a_pixel():
+    ang = angulos_dinamicos(9)
+    w_real = _instrumento_real(ang)
+    w = ajustar_instrumento(_series(w_real, ESTADOS_CAL, np.ones(7)), ESTADOS_CAL)[0]
+    s = stokes_de_lectura(120, 30)
+    luz = np.linspace(0, 2, 12).reshape(3, 4)        # incluye un pixel sin luz
+    fotos = [fila * luz for fila in w_real @ s]
+    stokes, residuo = stokes_con_matriz(fotos, w)
+    assert stokes.shape == (4, 3, 4) and np.isfinite(residuo).all()
+    assert np.allclose(stokes[:, 2, 3] / stokes[0, 2, 3], s)
+
+
+def test_el_residuo_no_depende_de_la_escala_de_la_matriz():
+    # Una W calibrada viene con su propia escala: el residuo tiene que ser el mismo.
+    ang = angulos_dinamicos(16)
+    w = matriz_dinamica(ang)
+    i = w @ np.array([100.0, 30.0, -20.0, 50.0])
+    i[3] += 2.0                                    # una toma que no cierra
+    _s, res = stokes_con_matriz(i, w)
+    _s, res_escalada = stokes_con_matriz(i, 37.0 * w)
+    assert res > 0.001 and float(res_escalada) == _aprox(float(res), 1e-12)
+
+
+def test_estima_el_retardo_real_y_los_desfases_de_los_ejes():
+    ang = angulos_dinamicos(16)
+    w = ajustar_instrumento(_series(_instrumento_real(ang, 84.0, 3.0, -2.0), ESTADOS_CAL,
+                                    np.ones(7)), ESTADOS_CAL)[0]
+    lam = parametros_de_lamina(w, ang)
+    assert lam["retardo"] == _aprox(84.0, 0.01)
+    assert lam["desfase_lamina"] == _aprox(3.0, 0.01)
+    assert lam["desfase_polarizador"] == _aprox(-2.0, 0.01)
+    assert lam["residuo_modelo"] < 1e-3
+
+
+def test_avisa_si_el_eje_marcado_es_el_lento():
+    ang = angulos_dinamicos(16)
+    lam = parametros_de_lamina(_instrumento_real(ang, 90.0, 92.0, 0.0), ang)
+    assert abs(lam["desfase_lamina"]) > 45
+    cal = {"metodo": "dinamico", "angulos": list(ang), "estados": [], "fecha": "hoy",
+           "matriz": _instrumento_real(ang).tolist(), "residuo": 0.0, "retardo_nominal": 90.0,
+           "lamina": lam, "nombres": []}
+    assert "lento" in texto_informe(cal, [])
+
+
+def test_el_informe_compara_sin_y_con_calibracion_y_valida_cruzado():
+    ang = angulos_dinamicos(9)
+    rng = np.random.default_rng(3)
+    i = _series(_instrumento_real(ang), ESTADOS_CAL, rng.uniform(0.5, 2, 7))
+    i += rng.normal(0, 0.002, i.shape) * i.mean()
+    cal = crear_calibracion("dinamico", ang, 90.0, i, ESTADOS_CAL,
+                            [n for n, _ in ESTADOS_SUGERIDOS])
+    nominal_w = matriz_nominal("dinamico", ang)
+    filas = informe_calibracion(i, ESTADOS_CAL, cal["matriz"], nominal_w)
+    nominal = np.mean([f["error_nominal"] for f in filas])
+    assert np.mean([f["error_calibrado"] for f in filas]) < 1.0 < nominal
+    assert np.mean([f["error_cruzado"] for f in filas]) < nominal / 3
+    # Con seis estados, quitar uno deja la ambiguedad: no hay validacion cruzada.
+    seis = informe_calibracion(i[:6], ESTADOS_CAL[:6], cal["matriz"], nominal_w)
+    assert all(np.isnan(f["error_cruzado"]) for f in seis)
+    texto = texto_informe(cal, filas)
+    assert "retardo real" in texto and "validacion cruzada" in texto and "eliptico" in texto
+
+
+def test_el_estatico_tambien_se_calibra():
+    w_real = 30 * np.array([(mueller_polarizador(p.analizador + 1.5)
+                             @ (np.eye(4) if p.qwp == "fuera" else mueller_retardador(2, 80)))[0]
+                            for p in PASOS_ESTATICO])
+    w = ajustar_instrumento(_series(w_real, ESTADOS_CAL, np.ones(7)), ESTADOS_CAL)[0]
+    nuevo = stokes_de_lectura(10, 25)
+    assert error_en_esfera(stokes_desde_intensidades(*(w_real @ nuevo)), nuevo) > 1
+    assert error_en_esfera(stokes_con_matriz(w_real @ nuevo, w)[0], nuevo) < 1e-6
+
+
+def test_la_intensidad_del_haz_promedia_solo_el_haz_y_avisa_saturacion():
+    import pytest
+    fondo = np.zeros((20, 20))
+    haz = fondo.copy()
+    haz[5:10, 5:10] = 1.0
+    medias, aviso = intensidades_del_haz([100 * haz + 2, 50 * haz + 2])
+    assert np.allclose(medias, [102, 52]) and aviso == ""
+    _m, aviso = intensidades_del_haz([255 * haz, 100 * haz])
+    assert "saturado" in aviso
+    with pytest.raises(ValueError):
+        intensidades_del_haz([fondo, fondo])
+
+
+def test_la_calibracion_se_guarda_y_solo_aplica_a_la_misma_serie(tmp_path):
+    ang = angulos_dinamicos(9)
+    i = _series(_instrumento_real(ang), ESTADOS_CAL, np.ones(7))
+    cal = crear_calibracion("dinamico", ang, 90.0, i, ESTADOS_CAL, camara="IDS C1280R12C")
+    leida = cargar_calibracion(guardar_calibracion(cal, tmp_path / "cal.json"))
+    assert np.allclose(leida["matriz"], cal["matriz"])
+    assert leida["lamina"]["retardo"] == _aprox(84.0, 0.01)
+    assert calibracion_aplica(leida, "dinamico", angulos_dinamicos(9))
+    assert not calibracion_aplica(leida, "dinamico", angulos_dinamicos(16))
+    assert not calibracion_aplica(leida, "dinamico", angulos_dinamicos(9, 10.0))
+    assert not calibracion_aplica(leida, "estatico")
+    assert not calibracion_aplica(None, "estatico")
+    (tmp_path / "mala.json").write_text("{no es json", encoding="utf-8")
+    assert cargar_calibracion(tmp_path / "mala.json") is None
+    assert cargar_calibracion(tmp_path / "no_existe.json") is None
+    assert "9 tomas" in describir_calibracion(leida)
+
+
+
+def test_cada_montaje_tiene_su_esquema_con_la_lamina_antes_del_polarizador():
+    import pytest
+    for montaje in MONTAJES:
+        esq = elementos_esquema(montaje)
+        nombres = [e[0] for e in esq["elementos"]]
+        assert nombres[-1] == "CAMARA"
+        # Goldstein: la lamina del polarimetro va antes de su polarizador.
+        assert nombres[-3] == "QWP" and nombres[-2] in ("P", "ANALIZADOR"), montaje
+        assert (esq["referencia"] is not None) == montaje.startswith("calibracion")
+        assert (esq["gira"] is not None) == montaje.endswith("dinamico")
+        if esq["gira"] is not None:
+            assert nombres[esq["gira"]] == "QWP"
+    assert elementos_esquema("calibracion-dinamico")["elementos"][4][2] == "ref"
+    with pytest.raises(ValueError):
+        elementos_esquema("otro")
 
 
 if __name__ == "__main__":

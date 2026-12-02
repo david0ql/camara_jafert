@@ -1,140 +1,399 @@
 # camara-jafert
 
-Dos programas para cámaras **Thorlabs DCx** e **IDS uEye**, probados contra una
-Thorlabs DCU224C (1280x1024, CCD color, píxel de 4.65 um) y una IDS uEye C1280R12C
-(1280x1024, CMOS color, píxel de 5.20 um). Detectan solos qué cámara hay conectada
-y con qué driver hablarle:
+Dos programas para Windows que trabajan con cámaras **Thorlabs DCx** e **IDS uEye**.
+Se probaron con una Thorlabs DCU224C (1280x1024, CCD color, píxel de 4.65 µm) y con una
+IDS uEye C1280R12C (1280x1024, CMOS color, píxel de 5.20 µm). Los dos detectan solos qué
+cámara está conectada y con qué driver hablarle:
 
-| | Archivo | Ejecutable | Para qué |
+| Módulo | Ejecutable | Código | Para qué |
 |---|---|---|---|
-| **Cámara** | `camara.py` | `camara.exe` | visor en vivo, lectura RGB decimal, perfiles, dark frame, guardado |
-| **Polarímetro** | `polarimetro.py` | `polarimetro.exe` | arma la imagen de polarización midiendo los parámetros de Stokes |
+| **Cámara** | [`dist/camara.exe`](dist/camara.exe) | `camara.py` | visor en vivo, lectura RGB con decimales, perfiles de intensidad, dark frame, ajustes tipo ThorCam, guardado |
+| **Polarimetría** | [`dist/polarimetro.exe`](dist/polarimetro.exe) | `polarimetro.py` | imagen de polarización píxel a píxel (Stokes) por el método estático, el dinámico y la calibración con polarímetro de referencia |
 
-`polarimetro.py` importa de `camara.py` la capa de cámara, el guardado y el
-estilo de la interfaz: el driver está escrito una sola vez.
+**Contenido**
 
-Las dependencias van declaradas en cada script (PEP 723), así que `uv` arma el
-entorno solo: no hay que crear venv ni instalar nada a mano.
+1. [Instalación en Windows](#1-instalación-en-windows)
+2. [Módulo de cámara](#2-módulo-de-cámara)
+3. [Módulo de polarimetría](#3-módulo-de-polarimetría)
+   - [3.1 Método estático](#31-método-estático)
+   - [3.2 Método dinámico](#32-método-dinámico)
+   - [3.3 Calibración con polarímetro de referencia](#33-calibración-con-polarímetro-de-referencia)
+4. [Referencia técnica: cámara](#referencia-técnica-cámara)
+5. [Referencia técnica: polarímetro](#referencia-técnica-polarímetro)
+
+> Las capturas de pantalla son del programa real en **modo demo**, sin cámara conectada,
+> por eso dicen `Tipo: DEMO`. En las de polarimetría, las fotos se simularon con la física
+> del programa: un haz cuya polarización gira alrededor del centro y se vuelve elíptica
+> hacia el borde, con una mancha que despolariza. Con una cámara real la ventana es la
+> misma; solo cambia la imagen.
 
 ---
 
-# Aplicaciones para Windows
+# 1. Instalación en Windows
 
-Los ejecutables ya compilados están en [`dist/`](dist/), listos para usar sin
-instalar Python ni `uv`:
+No hace falta instalar Python ni ningún programa de Thorlabs o IDS. Los dos `.exe` traen
+dentro todo: las librerías de la cámara y los paquetes de driver de las dos marcas.
 
-| Programa | Archivo |
+**Requisitos:** Windows 10 u 11 de 64 bits, un puerto USB y permiso de administrador una
+sola vez, para registrar el driver.
+
+### Paso 1. Descargar los programas
+
+- **Solo los programas:** abre [`dist/camara.exe`](dist/camara.exe) y
+  [`dist/polarimetro.exe`](dist/polarimetro.exe) y pulsa **Download raw file** (icono de
+  descarga, arriba a la derecha).
+- **Todo el repositorio** (incluye los instaladores `.bat` de drivers): botón verde
+  **Code → Download ZIP** y descomprímelo.
+
+Guárdalos en una carpeta fija, por ejemplo `C:\camara_jafert\`. Los programas no se
+instalan: se ejecutan desde donde estén.
+
+### Paso 2. Abrirlos por primera vez
+
+Doble click en `camara.exe`. Los ejecutables no están firmados digitalmente, así que
+Windows puede mostrar **"Windows protegió su PC"** (SmartScreen). En ese caso pulsa
+**Más información → Ejecutar de todas formas**. Si el antivirus lo pone en cuarentena,
+agrégalo como excepción: es un falso positivo habitual de los programas empaquetados con
+PyInstaller.
+
+La primera apertura tarda unos segundos, mientras el `.exe` se descomprime en una carpeta
+temporal. Sin cámara conectada, el programa ofrece seguir en **modo demo**: sirve para
+conocer la interfaz.
+
+### Paso 3. Instalar el driver de la cámara (una vez por PC)
+
+1. Con la cámara **desconectada**, abre `camara.exe` (o `polarimetro.exe`) y pulsa
+   **Instalar drivers**.
+2. Acepta el permiso de administrador. El programa registra los drivers de Thorlabs y de
+   IDS con `pnputil` y dice cuáles quedaron instalados. Cualquiera de los dos sirve para
+   las dos marcas.
+
+Alternativas equivalentes:
+- Clic derecho → **Ejecutar como administrador** sobre
+  [`drivers/Instalar_driver_ThorCam.bat`](drivers/Instalar_driver_ThorCam.bat) o
+  [`drivers/Instalar_driver_uEye.bat`](drivers/Instalar_driver_uEye.bat).
+- Desde una consola: `camara.exe --instalar-drivers`.
+
+### Paso 4. Conectar y detectar
+
+1. Conecta la cámara a un USB **del propio PC**, sin hubs ni extensiones. Windows termina
+   de instalarla en unos segundos (*Administrador de dispositivos → Cámaras uEye /
+   Thorlabs DCx*, sin signo amarillo).
+2. Pulsa **Detectar cámara (Thorlabs/uEye)**. El panel *Cámara* muestra la marca, el
+   modelo, la serie y el driver, y el visor arranca.
+
+### Si algo falla
+
+**Detectar cámara** le pregunta a Windows qué ve en el USB y explica el problema:
+
+| Mensaje / síntoma | Causa | Qué hacer |
+|---|---|---|
+| Windows ve la cámara pero el SDK no | driver ausente, dañado o de otra versión | el programa ofrece **reinstalar los drivers** (borra los viejos y registra los incluidos) o **buscarlos en internet** (Windows Update, filtrado a cámaras Thorlabs/IDS) |
+| La cámara aparece como `VID_0000`, código 43 | la cámara no arrancó: falla del enlace físico | otro **cable**, otro puerto; no es un problema de software |
+| No aparece nada en el USB | cámara desconectada o sin alimentación | revisar conexión |
+| Otro programa la tiene tomada | ThorCam o uEye Cockpit abiertos | cerrarlos y volver a detectar |
+
+Las mismas acciones existen por consola: `camara.exe --reparar-drivers`,
+`camara.exe --buscar-drivers` y `camara.exe --detectar` (lista lo conectado sin abrir la
+ventana). Más detalles y la licencia de los drivers en [`drivers/LEEME.md`](drivers/LEEME.md).
+
+### Dónde guarda cosas
+
+| Qué | Dónde |
 |---|---|
-| Cámara | [`dist/camara.exe`](dist/camara.exe) |
-| Polarímetro | [`dist/polarimetro.exe`](dist/polarimetro.exe) |
+| Últimos ajustes de cada cámara (los comparten los dos programas) | `%APPDATA%\camara_jafert\ultimos_<modelo>_<serie>.json` |
+| Calibración del polarímetro | `%APPDATA%\camara_jafert\calibracion_polarimetro.json` |
+| Dark frame | `dark.npy`, en la carpeta desde donde se abrió el programa |
+| Medidas del ROI | `medidas.csv`, en la misma carpeta |
+| Imágenes y exportaciones | donde el usuario elija |
 
-Doble click abre la interfaz; con `--demo` funcionan sin cámara. Para usar una
-cámara real, los dos programas traen dentro todo lo necesario de Thorlabs e IDS; solo
-hay que registrar el driver en Windows una vez por PC:
+### Desde el código (opcional)
 
-1. Con la cámara desconectada, pulsar **Instalar drivers** y aceptar el permiso de
-   administrador. También sirven [`drivers/Instalar_driver_ThorCam.bat`](drivers/Instalar_driver_ThorCam.bat)
-   o [`drivers/Instalar_driver_uEye.bat`](drivers/Instalar_driver_uEye.bat), ejecutados
-   como administrador.
-2. Conectar la cámara y pulsar **Detectar cámara**.
+Para correr los `.py` sin los ejecutables hace falta [uv](https://docs.astral.sh/uv/)
+(Python 3.11 o más nuevo). Las dependencias van declaradas en cada script (PEP 723) y `uv`
+arma el entorno solo:
 
-Si hay un problema de driver, **Detectar cámara** explica cuál es y ofrece reinstalar
-los drivers o buscarlos en internet. Detalles y licencia en [`drivers/LEEME.md`](drivers/LEEME.md).
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+uv run camara.py            # cámara
+uv run polarimetro.py       # polarimetría
+uv run camara.py --demo     # sin cámara
+uv run polarimetro.py --self-test   # pruebas de la física
+```
 
 ---
 
-# Tutorial
+# 2. Módulo de cámara
 
-Las capturas de esta sección están tomadas en **modo demo** (`--demo`, patrón
-sintético, sin cámara conectada), por eso aparece la etiqueta `[DEMO]`. Con la
-cámara real la ventana es idéntica; solo cambia la imagen. Para empezar basta
-con doble click en `camara.exe` o `polarimetro.exe` (o `uv run camara.py` /
-`uv run polarimetro.py`).
+`camara.exe` es el visor y la herramienta de fotometría. También es la base compartida:
+el driver, los ajustes, el guardado y el estilo de la interfaz están escritos una sola
+vez en `camara.py`, y el polarímetro los importa.
 
-## Cómo usar el software de la cámara
+**Funcionalidades**
 
-1. **Abrir el programa.** Detecta la cámara, muestra su tipo en el panel *Cámara*
-   (`Tipo: IDS uEye` o `Tipo: Thorlabs`, con modelo, serie y driver) y prende el
-   visor. Si estaba apagada al abrirlo, enchúfala y pulsa **Detectar camara
-   (Thorlabs/uEye)**: engancha la primera cámara libre sin reiniciar. Sin cámara el
-   programa ofrece seguir en demo.
+- **Detección automática** de cámaras Thorlabs DCx e IDS uEye, con la marca leída de la
+  propia cámara (el driver no la dice). Cambia de demo a cámara real sin reiniciar.
+- **Drivers incluidos**: instalación, diagnóstico del USB y reparación desde la propia
+  ventana.
+- **Visor en vivo continuo**, como ThorCam: 25 cuadros/s en la C1280R12C con el pixel
+  clock por defecto (43 MHz). Siempre muestra el cuadro más reciente.
+- **Lectura RGB con decimales** sobre un ROI de (2r+1)² píxeles, con desviación y error
+  estándar. Los decimales salen de promediar en el espacio y en el tiempo, no del sensor
+  (que entrega enteros de 8 bits).
+- **Perfiles de intensidad** horizontal y vertical en vivo, por canal.
+- **Medidas a CSV** con etiqueta, exposición, ganancia y número de píxeles.
+- **Dark frame** por canal y por píxel.
+- **Ajustes de cámara** con las siete pestañas de ThorCam (reloj, cuadros, exposición,
+  ganancias, nivel de negro, binning/submuestreo, obturador, trigger, entradas/salidas),
+  perfiles en JSON y **Restablecer todo**.
+- **Respuesta lineal garantizada**: gamma y modos automáticos se apagan al abrir, y la
+  interfaz avisa en rojo si algo rompe la linealidad.
+- **Autoajustar luz**: lleva la imagen a escala midiendo (exposición, ganancias y nivel de
+  negro) sin activar modos automáticos.
+- **La exposición hace lugar**: si no entra en el cuadro, baja los cuadros por segundo y
+  el reloj solos.
+- **Última sesión por cámara**: los ajustes se recuerdan al reabrir.
+- **Realce en pantalla** solo para mirar: las lecturas y los archivos usan los valores
+  reales.
+- **Guardado** en `.npy` (float64) y `.tiff` (float32), que conservan los decimales, o en
+  `.png`/`.jpg` para mirar.
+- **Diagnóstico USB** de cuadros perdidos y prueba de pixel clock (`--benchmark`).
+
+## Tutorial
+
+1. **Abrir el programa.** Detecta la cámara y prende el visor. El panel *Cámara* muestra
+   tipo, resolución, pixel clock, cuadros/s, nivel de negro y ganancias. Si la cámara
+   estaba apagada, conéctala y pulsa **Detectar cámara (Thorlabs/uEye)**.
 
    ![Ventana inicial de la cámara](docs/camara_01_inicio.png)
 
-2. **Ajustar la captura** (panel *Captura*): exposición en ms, ganancia,
-   binning vertical, frames promediados y radio del ROI. La barra de
-   exposición actúa en vivo; el resto se aplica con **Aplicar**. Conviene
-   subir la exposición antes que la ganancia hasta que la señal entre en escala.
+2. **Ajustar la captura** (panel *Captura*): exposición, ganancia, binning, frames
+   promediados y radio del ROI. La barra de exposición actúa en vivo; el resto se aplica
+   con **Aplicar**. **Autoajustar luz** lo hace solo. Conviene subir la exposición antes
+   que la ganancia.
 
-3. **Iniciar el visor** (panel *Visor en vivo*). Aparece la imagen en vivo; al
-   mover el mouse sobre ella el recuadro marca el ROI y debajo se lee el valor
-   **R, G, B e I** con decimales y su desviación (`sd`). **Click izquierdo**
-   fija el ROI en ese punto; **click derecho** lo suelta.
+3. **Medir.** Al pasar el mouse sobre la imagen, el recuadro marca el ROI y debajo se lee
+   **R, G, B e I** con decimales y su desviación. **Click izquierdo** fija el ROI;
+   **click derecho** lo suelta. Escribe una *Etiqueta* y pulsa **Anotar medida en CSV**:
+   la fila va a la tabla y a `medidas.csv`.
 
-   ![Visor en vivo con el ROI fijado](docs/camara_02_visor_roi.png)
+   ![Visor en vivo con el ROI fijado y dos medidas anotadas](docs/camara_02_visor_roi.png)
 
-4. **Perfiles de intensidad.** **Perfil horizontal** y **Perfil vertical**
-   abren a la derecha dos gráficos con los canales R, G y B del corte que pasa
-   por el punto donde hiciste click (cian la horizontal, magenta la vertical).
+4. **Perfiles de intensidad.** **Perfil horizontal** y **Perfil vertical** abren dos
+   gráficos con los canales R, G y B del corte que pasa por el ROI: cian el horizontal,
+   magenta el vertical.
 
    ![Perfiles horizontal y vertical](docs/camara_03_perfiles.png)
 
-5. **Medir y guardar.**
-   - Escribe una *Etiqueta* y pulsa **Anotar medida en CSV** para agregar el
-     ROI actual a la tabla y a `medidas.csv`.
-   - Con la tapa puesta, **Capturar dark** guarda el piso de oscuridad
-     (`dark.npy`); marca **Restar dark frame** para descontarlo.
-   - **Guardar imagen...** escribe el frame promediado en `.npy`, `.tiff`,
-     `.png` o `.jpg` (elige el formato arriba del botón). Los dos primeros
-     conservan los decimales.
+5. **Ajustes de cámara...** abre las pestañas de ThorCam. Lo que la cámara no tiene sale
+   desactivado. Los cambios se aplican en vivo y se recuerdan.
 
-## Cómo usar el software de la cámara de polarización
+   ![Ventana de ajustes de cámara](docs/camara_04_ajustes.png)
 
-1. **Abrir `polarimetro.exe`** (o `uv run polarimetro.py`). La primera pantalla
-   pide el método de medida: elige **Método estático** (polarizador lineal y
-   lámina de cuarto de onda fijos). El dinámico aún está en construcción.
-
-   ![Menú de métodos del polarímetro](docs/polarimetro_01_menu.png)
-
-2. **Iniciar el visor** (panel *Cámara*). Aparece la imagen en vivo en el
-   centro. En *Montaje para esta medida* el programa dice cómo colocar la
-   lámina de cuarto de onda y el analizador para cada una de las 4 medidas.
-   Recuerda el orden del haz: `luz → cuarto de onda → analizador → cámara`.
-
-   ![Guía paso a paso de la medida 1](docs/polarimetro_02_guia.png)
-
-3. **Tomar las 4 fotografías.** Coloca los elementos como indica la guía y
-   pulsa **Tomar fotografía**; repite hasta completar la serie (la tabla
-   *Serie* marca cuál sigue). Si algo se movió o se saturó, **Repetir este
-   dato** descarta la última y la vuelve a pedir. A la derecha, la **imagen de
-   polarización** se rearma con cada medida: tono = azimut, saturación = grado
-   de polarización lineal, brillo = intensidad S₀.
-
-   ![Imagen de polarización con la serie completa](docs/polarimetro_03_imagen.png)
-
-4. **Elipse por pixel.** Activa **Elipse por pixel** y haz click en un punto de
-   la imagen de polarización: debajo se dibuja la elipse de ese píxel, con su
-   azimut, elipticidad, DOP y el nombre del estado.
-
-   ![Elipse de polarización de un píxel](docs/polarimetro_04_elipse.png)
-
-5. **Mapa de estados.** **Mapa de estados** clasifica cada píxel (lineal 0°/45°/
-   90°/135°, elíptica o circular derecha/izquierda, sin polarizar) y pone la
-   leyenda al pie.
-
-   ![Mapa de estados](docs/polarimetro_05_estados.png)
-
-6. **Exportar.** **Exportar datos...** guarda las fotografías en el formato
-   elegido y los mapas de Stokes en `.npz` float64 (más el falso color en PNG).
-
-> **Aviso en rojo «DOP > 1».** En las capturas de demo aparece porque el patrón
-> sintético cambia entre una toma y otra. Con montaje real significa que las
-> cuatro fotos no describen el mismo estado (la luz varió, algo se movió o hubo
-> píxeles saturados): hay que repetir las medidas.
+6. **Dark frame y guardado.**
+   - Con la tapa puesta, **Capturar dark** guarda el piso de oscuridad. Marca **Restar
+     dark frame** para descontarlo.
+   - **Guardar imagen...** escribe el frame promediado en el formato elegido.
+   - **Diagnóstico USB** mide los cuadros perdidos.
 
 ---
 
-# Cámara
+# 3. Módulo de polarimetría
+
+`polarimetro.exe` mide los cuatro **parámetros de Stokes** en cada píxel y arma la
+**imagen de polarización**: cuánta luz está polarizada, en qué dirección vibra y con qué
+elipticidad, en cada punto de la escena. La física es la de Goldstein, *Polarized Light*,
+cap. 6. Usa la misma capa de cámara que `camara.exe`.
+
+**Funcionalidades**
+
+- **Tres modos** en el menú inicial: método estático, método dinámico y calibración con
+  polarímetro de referencia.
+- **Guía paso a paso**: para cada foto dice cómo poner la lámina y el polarizador. El
+  botón **Ver esquema del montaje** dibuja el montaje de la serie en curso.
+- **Imagen en construcción**: se rearma con cada foto tomada, sin esperar la serie
+  completa.
+- **Falso color**: tono = azimut, saturación = grado de polarización lineal, brillo = S₀.
+- **Mapa de estados**: lineal 0°/45°/90°/135°, elíptica o circular derecha/izquierda, sin
+  polarizar y sin señal, con leyenda.
+- **Elipse por píxel**: click en la imagen y se dibuja la elipse de polarización de ese
+  punto, con su azimut, elipticidad, DOP y sentido de giro.
+- **Controles de sanidad**: aviso de DOP > 1 (fotos que no describen el mismo estado),
+  residuo del ajuste en el dinámico, aviso de offset sin dark frame y de ajustes que
+  rompen la linealidad.
+- **Calibración** de la matriz del instrumento con un polarímetro de punto, con informe
+  de errores y estimación del retardo real de la lámina.
+- **Exportación** de las fotos y de los mapas de Stokes en `.npz` float64, más el falso
+  color en PNG.
+
+![Menú de modos del polarímetro](docs/polarimetro_01_menu.png)
+
+## 3.1 Método estático
+
+Cuatro fotos con elementos fijos. Las tres primeras se toman sin lámina y con el analizador
+a 0°, 45° y 90°. La cuarta, con la lámina de cuarto de onda puesta (eje rápido a 0°) y el
+analizador a 45°. La inversión es exacta, sin ajuste.
+
+**Esquema experimental**
+
+![Esquema del método estático](docs/esquema_estatico.png)
+
+| Medida | Lámina λ/4 | Analizador | Entrega |
+|---|---|---|---|
+| 1 | fuera | 0° | I₁ = (S₀ + S₁)/2 |
+| 2 | fuera | 45° | I₂ = (S₀ + S₂)/2 |
+| 3 | fuera | 90° | I₃ = (S₀ − S₁)/2 |
+| 4 | eje rápido a 0° | 45° | I₄ = (S₀ + S₃)/2 |
+
+El orden del haz es **luz → lámina → analizador → cámara**. Al revés, el analizador deja
+pasar luz ya lineal y S₃ no se puede medir.
+
+**Uso**
+
+1. Elige **Método estático**. El visor arranca y el panel *Montaje para esta medida* dice
+   cómo colocar los elementos.
+
+   ![Guía de la medida 1 del método estático](docs/polarimetro_02_guia.png)
+
+2. Coloca los elementos y pulsa **Tomar fotografía**; repite las cuatro. **Repetir este
+   dato** descarta la última. Con las tres primeras ya se ve la parte lineal; con la
+   cuarta, la completa.
+
+   ![Imagen de polarización con la serie completa](docs/polarimetro_03_imagen.png)
+
+3. **Elipse por píxel**: click en un punto de la imagen de polarización.
+
+   ![Elipse de polarización de un píxel](docs/polarimetro_04_elipse.png)
+
+4. **Mapa de estados**: clasifica cada píxel y muestra la leyenda.
+
+   ![Mapa de estados](docs/polarimetro_05_estados.png)
+
+5. **Exportar datos...** guarda las fotos y los mapas.
+
+## 3.2 Método dinámico
+
+El polarizador queda **fijo a 0°** y la lámina de cuarto de onda **gira** entre tomas. Tú
+eliges cuántas tomas (N), el ángulo inicial y el recorrido (360° o 180°). El programa
+calcula el ángulo de cada toma, `θₖ = inicio + k·recorrido/N`, y vuelve a contar desde 0
+al pasar de 360°. Los Stokes salen por mínimos cuadrados sobre la modulación de Goldstein,
+
+`I(θ) = ½[A − B sin2θ + C cos4θ + D sin4θ]`, con S₀ = A − C, S₁ = 2C, S₂ = 2D, S₃ = B.
+
+**Esquema experimental**
+
+![Esquema del método dinámico](docs/esquema_dinamico.png)
+
+**Uso**
+
+1. Elige **Método dinámico** y configura la serie. El programa lista los ángulos de la
+   lámina y no deja empezar con un N que no separa los cuatro Stokes. Sobre 360°, N = 4,
+   6 y 8 fallan, porque el término en 4θ se confunde con los otros. En ese caso sugiere el
+   N válido más cercano. Si la lámina no retarda 90° exactos, escribe su retardo.
+
+   ![Configuración del método dinámico](docs/polarimetro_06_dinamico_config.png)
+
+2. Para cada toma, gira la lámina al ángulo indicado y pulsa **Tomar fotografía**. En
+   cuanto las tomas alcanzan, la imagen aparece y mejora con cada una. El panel informa
+   el **residuo del ajuste**: si pasa del 5 %, algo no cuadra (un ángulo mal puesto, la
+   luz cambió, algo se movió).
+
+   ![Serie dinámica a medias: 10 de 16 tomas](docs/polarimetro_07_dinamico_parcial.png)
+
+   ![Serie dinámica completa](docs/polarimetro_08_dinamico_completo.png)
+
+3. Al exportar, el `.npz` guarda además el ángulo de cada toma y el retardo usado.
+
+> **Un retardo mal supuesto no deja residuo:** el ajuste cierra igual pero los Stokes
+> salen corridos. Por eso conviene calibrar, porque la calibración mide el retardo real.
+
+## 3.3 Calibración con polarímetro de referencia
+
+Los dos métodos suponen elementos ideales: una lámina de exactamente 90°, ejes en su cero
+y polarizadores perfectos. La calibración mide cómo responde de verdad el polarímetro de
+imagen. Cada foto de una serie es una combinación lineal de los Stokes del haz, `I = W·S`.
+Se envían estados de polarización conocidos, que mide un **polarímetro de punto de
+referencia**, y se ajusta la **matriz del instrumento W** a lo que ve la cámara. W absorbe
+el retardo real de la lámina, los desfases de los ejes y la extinción finita de los
+polarizadores.
+
+**Esquema experimental**
+
+![Esquema de la calibración](docs/esquema_calibracion.png)
+
+- **Generador de estados:** láser He-Ne de 632.8 nm, atenuador (filtro ND o un polarizador
+  que se gira), polarizador generador P_gen y, para los estados circulares y elípticos,
+  una lámina QWP_gen.
+- **Plano de referencia:** ahí se pone el polarímetro de punto, en una montura abatible.
+  Mide el estado, se retira, y la cámara toma su serie con el mismo estado.
+- **Polarímetro de imagen:** la lámina y el polarizador del método que se calibra, y la
+  cámara, sin moverlos entre estados.
+
+**Estados sugeridos** (el programa los propone en orden):
+
+| Estado | Cómo armarlo |
+|---|---|
+| H | P_gen a 0°, sin QWP_gen |
+| V | P_gen a 90° |
+| +45 | P_gen a 45° |
+| −45 | P_gen a 135° |
+| R | P_gen a 0° + QWP_gen con eje rápido a +45° |
+| L | P_gen a 0° + QWP_gen con eje rápido a −45° |
+| elíptico | P_gen a 0° + QWP_gen a +22.5° |
+
+Hacen falta al menos H, V, ±45, R y L. Con H, V, ±45 y un solo circular hay ambigüedad:
+los cuatro lineales están en un plano y la potencia de cada estado, que no se conoce, se
+confunde con la escala del instrumento. El programa no deja calcular hasta que los estados
+alcanzan. Con el 7.º estado (elíptico) se agrega una **validación cruzada**.
+
+**Uso**
+
+1. Elige **Calibración con polarímetro de referencia**. La pantalla muestra el esquema y los
+   pasos en orden. Elige la serie a calibrar: dinámica con sus N tomas, o estática. Escribe
+   el **desfase de azimut** del polarímetro de referencia: su lectura con un polarizador
+   alineado al polarizador fijo de la cámara. Marca **invertir S3** si el polarímetro usa la
+   convención de giro contraria. Con P_gen a 0° y QWP_gen a +45°, este programa da S₃ > 0.
+
+   ![Configuración de la calibración](docs/polarimetro_09_calibracion_config.png)
+
+2. **Por cada estado:**
+   1. Arma el estado.
+   2. Mídelo con el polarímetro de referencia.
+   3. Retíralo.
+   4. Toma la serie completa de la cámara.
+   5. Escribe azimut, elipticidad y DOP y pulsa **Guardar estado**.
+
+   La lista de estados guardados y lo que falta se ven en el panel.
+
+   ![Calibración: estado 5 de 7, serie tomada y lectura escrita](docs/polarimetro_10_calibracion_estado.png)
+
+   La imagen de la derecha usa todavía el modelo ideal. Con este instrumento imperfecto
+   (simulado con una lámina de 84°) el residuo ya marca que algo no cuadra.
+
+3. **Calcular calibración.** El informe muestra, por estado, la lectura de referencia y lo
+   que mide la cámara sin calibrar y calibrada, con el **error en la esfera de Poincaré**.
+   También trae la validación cruzada y, en el dinámico, el **retardo real de la lámina y
+   los desfases** del eje rápido y del polarizador. Si el desfase de la lámina sale cerca
+   de ±90°, el eje marcado como rápido es el lento. La calibración queda guardada;
+   **Exportar copia...** guarda el JSON y el informe en texto.
+
+   ![Resultado de la calibración](docs/polarimetro_11_calibracion_resultado.png)
+
+4. **Medir calibrado.** En toda medida con el mismo método y los mismos ángulos aparece la
+   casilla **Usar calibración**. Una W vale solo para la serie con la que se midió. Si se
+   mueve algo del polarímetro de imagen, hay que recalibrar.
+
+   ![Medida dinámica con la calibración aplicada](docs/polarimetro_12_medida_calibrada.png)
+
+> **Lo que cuenta en la medida real:**
+> - El láser debe estar estable durante cada serie (encendido 30–60 min antes).
+> - No cambies la exposición dentro de una serie. Entre un estado y otro sí se puede,
+>   porque la potencia de cada estado se ajusta sola.
+> - Sin saturar: el programa avisa si más del 1 % del haz satura.
+
+---
+
+# Referencia técnica: cámara
 
 ## Uso
 
@@ -145,30 +404,7 @@ usarlo — no hace falta la terminal:
 uv run camara.py
 ```
 
-```
-┌─ Camara ─────────┐ ┌─────────────────────────────────────┐
-│ D1280G12C 1280x… │ │                                     │
-│ [Detectar ThorCam]│ │       imagen en vivo, con el        │
-├─ Captura ────────┤ │       recuadro del ROI sobre        │
-│ Exposicion   20  │ │       la posicion del mouse         │
-│ Ganancia      0  │ │                                     │
-│ Binning       1  │ └─────────────────────────────────────┘
-│ Frames        1  │  (320,240) n=49px
-│ ROI           3  │  R  128.4375/255  sd 1.732
-│    [Aplicar]     │  G  130.0204/255  sd 1.664
-├─ Visor en vivo ──┤  B  126.8776/255  sd 1.701
-│ [Iniciar visor]  │ ┌─ Medidas del ROI ───────────────────┐
-│ [Detener]        │ │ Etiqueta [    ] [Anotar en CSV]     │
-│ ☐ Restar dark    │ │ etiqueta   x    y     R       G     │
-│ [Capturar dark]  │ │ fondo     320  240  128.43  130.02  │
-│ [Diagnostico]    │ │ muestra   410  188  119.10  121.55  │
-├─ Perfiles ───────┤ └─────────────────────────────────────┘
-├─ Guardar imagen ─┤
-│ Formato [.npy]   │
-│ [Guardar imagen] │
-│ [Guardado rapido]│
-└──────────────────┘
-```
+La ventana se ve en las capturas de la [sección 2](#2-módulo-de-cámara).
 
 El estilo es **nocturno tipo cyberpunk** (fondo casi negro, acentos de neón
 cian y magenta). Aparte del gusto, en un laboratorio de óptica se trabaja a
@@ -474,7 +710,7 @@ filas.
 
 ---
 
-# Polarímetro
+# Referencia técnica: polarímetro
 
 ```bash
 uv run polarimetro.py              # interfaz grafica
@@ -486,13 +722,14 @@ Arma la **imagen de polarización** píxel a píxel: mide los cuatro parámetros
 Stokes y de ahí saca, para cada punto de la escena, cuánta luz está polarizada,
 en qué dirección vibra y con qué elipticidad.
 
-Abre en un menú con los dos métodos:
+Abre en un menú con tres modos (uso paso a paso en la [sección 3](#3-módulo-de-polarimetría)):
 
 - **Método estático** — polarizador lineal y lámina cuarto de onda fijos.
-  Implementado.
 - **Método dinámico** — cuarto de onda rotante y polarizador lineal fijo, con
-  tantas tomas como se elijan. Implementado; falta validarlo con la cámara y una
-  lámina real.
+  tantas tomas como se elijan. Falta validarlo con una lámina real girando.
+- **Calibración con polarímetro de referencia** — mide la matriz real del
+  instrumento con estados conocidos y la aplica después a las medidas. Probada con
+  datos simulados; falta la calibración con el láser y el polarímetro reales.
 
 ## El método estático
 
@@ -567,10 +804,65 @@ movió o un ángulo quedó muy mal puesto. Dos límites a tener en cuenta:
   tomas, 0.4 %): el aviso es para errores gruesos.
 - **Un retardo mal supuesto no deja residuo**: la modulación tiene los mismos
   términos y el ajuste cierra, pero los Stokes salen corridos (una lámina de 80°
-  tratada como de 90° da S₂ −0.33 en vez de −0.40). Hay que conocer el retardo.
+  tratada como de 90° da S₂ −0.33 en vez de −0.40). Hay que conocer el retardo,
+  o calibrar (ver abajo): la calibración lo mide.
 
 Al exportar, el `.npz` guarda además `angulo_qwp_deg` (el ángulo de cada toma) y
 `retardo_deg`.
+
+## Calibración: cómo funciona
+
+Los dos métodos suponen elementos ideales: lámina de exactamente 90°, ejes en su
+cero y polarizadores perfectos. La calibración mide cómo responde de verdad el
+polarímetro. Cada foto de una serie es una combinación lineal de los Stokes del haz,
+`I = W·S`, con una fila de **W** (la *matriz del instrumento*) por foto. Se mandan
+estados conocidos, que mide un polarímetro de punto de referencia, y se ajusta W a lo
+que ve la cámara. W absorbe el retardo real de la lámina, los desfases de los ejes y
+la extinción finita sin modelar ninguno.
+
+**Montaje** (el programa lo dibuja, con los pasos en orden):
+
+```
+ He-Ne ─► atenuador ─► P_gen ─► [QWP_gen] ─┊─► QWP ─► P fijo a 0° ─► cámara
+ 632.8 nm                                   ┊
+            GENERADOR DE ESTADOS            ┊       POLARÍMETRO DE IMAGEN
+                                 polarímetro de referencia (montura abatible)
+```
+
+**Pasos:**
+1. **Preparar.** Láser encendido 30–60 min, referencia en 632.8 nm, dark frame,
+   sin saturar.
+2. **Montar.** Se atenúa antes de P_gen, nunca con los elementos que se calibran.
+3. **Ejes comunes.** Pon un polarizador alineado con el polarizador fijo delante de
+   la referencia. Su azimut es el *desfase de azimut*. Con P_gen a 0° y QWP_gen a
+   +45°, este programa da S₃ > 0. Si la referencia marca lo contrario, activa
+   *invertir S3*.
+4. **Por cada estado:**
+   1. Arma el estado.
+   2. Mídelo con la referencia (azimut, elipticidad, DOP).
+   3. Retira la referencia.
+   4. Toma la serie completa de la cámara.
+   5. Escribe la lectura y pulsa **Guardar estado**.
+5. **Calcular calibración.**
+
+**Cuántos estados:** H, V, +45, −45, R y L alcanzan. Con solo uno circular hay
+ambigüedad: los cuatro lineales viven en un plano y la potencia de cada estado, que
+no se conoce, se confunde con la escala del instrumento. El programa no deja
+calcular hasta que los estados alcanzan. Con un 7.º estado (elíptico) el informe
+trae además **validación cruzada**: cada estado medido con una W ajustada sin él.
+
+**El informe muestra:**
+- El error de cada estado en la esfera de Poincaré, sin calibrar y calibrado.
+- La validación cruzada.
+- En el dinámico, **el retardo real de la lámina y los desfases** del eje rápido y
+  del polarizador, ajustando el modelo de elementos ideales a W. Si el desfase de
+  la lámina sale cerca de ±90°, el eje marcado como rápido es el lento.
+
+La calibración queda guardada en `%APPDATA%\camara_jafert\calibracion_polarimetro.json`.
+Se ofrece (casilla **Usar calibración**) en toda medida con el mismo método y los
+mismos ángulos de la lámina. Una W vale solo para esa serie. **Exportar copia...**
+guarda el JSON y el informe en texto. Si se mueve algo del polarímetro, hay que
+recalibrar.
 
 ## Construcción en vivo
 
@@ -653,3 +945,15 @@ sumas de Fourier del libro; que todos los estados de referencia se recuperan con
 distintos números de tomas, recorridos y ángulos iniciales; los números de tomas que
 no sirven; la corrección de un retardo distinto de 90°; y que el residuo crece con un
 ángulo mal puesto.
+
+Para la calibración, un polarímetro imperfecto (lámina de 84°, eje corrido 3°,
+polarizador a −2°) se arma con el producto de Mueller. Los tests comprueban:
+- que W se recupera sin conocer la potencia de cada estado;
+- que un estado nuevo, que el modelo ideal sesga varios grados, sale exacto
+  calibrado;
+- que el retardo y los desfases se estiman;
+- que se detectan los conjuntos de estados ambiguos;
+- que la convención de S₃ de los pasos es la del programa;
+- que una W solo se aplica a la misma serie.
+- que el residuo no depende de la escala de la W calibrada;
+- que el esquema de cada montaje pone la lámina antes del polarizador.
