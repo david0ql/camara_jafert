@@ -259,14 +259,18 @@ S₃ no se puede medir.
 **Uso**
 
 1. Elige **Método estático**, escribe el retardo de la lámina y pulsa **Comenzar las 4
-   medidas**. El visor arranca y el panel *Montaje para esta medida* dice cómo colocar los
-   elementos. Si el retardo no sirve bien, la pantalla lo dice en rojo
+   medidas**. Si el retardo no sirve bien, la pantalla lo dice en rojo
    ([3.4](#34-lámina-de-retardo-arbitrario-no-solo-90)).
+
+   ![Configuración del método estático: retardo de la lámina](docs/polarimetro_13_estatico_config.png)
+
+   Después el visor arranca y el panel *Montaje para esta medida* dice cómo colocar los
+   elementos.
 
    ![Guía de la medida 1 del método estático](docs/polarimetro_02_guia.png)
 
-2. Coloca los elementos y pulsa **Tomar fotografía**; repite las cuatro. **Repetir este
-   dato** descarta la última. Con las tres primeras ya se ve la parte lineal; con la
+2. Coloca los elementos y pulsa **Tomar fotografía**; repite las cuatro. **Repetir el
+   paso anterior** descarta la última. Con las tres primeras ya se ve la parte lineal; con la
    cuarta, la completa.
 
    ![Imagen de polarización con la serie completa](docs/polarimetro_03_imagen.png)
@@ -354,6 +358,8 @@ Y las zonas útiles, con la regla «el ruido como mucho se duplica»:
   **avisa en rojo** qué parámetros pierden y cuánto, y al comenzar pide confirmar. Se puede
   medir, pero con más ruido: si dejas δ = 20° en el estático, S₃ tiene 3 veces el ruido.
   Cerca de 0° o 180° (ruido ×10 o más) el aviso dice «casi inservible».
+
+  ![Aviso en rojo con un retardo de 50° en el método dinámico](docs/polarimetro_14_retardo_aviso.png)
 - **δ y 360° − δ** (por ejemplo 100° y 260°) se distinguen solo por el signo de S₃: es el
   eje rápido contra el lento. Si inviertes el eje, S₃ sale con el signo cambiado.
 
@@ -421,7 +427,17 @@ alcanzan. Con el 7.º estado (elíptico) se agrega una **validación cruzada**.
    4. Toma la serie completa de la cámara.
    5. Escribe azimut, elipticidad y DOP y pulsa **Guardar estado**.
 
-   La lista de estados guardados y lo que falta se ven en el panel.
+   La lista de estados guardados y lo que falta se ven en el panel. Si algo sale mal hay tres
+   botones para repetir, de lo más chico a lo más grande:
+
+   | Botón | Qué hace |
+   |---|---|
+   | **Repetir el paso anterior** | descarta la última foto de la serie en curso y vuelve a pedirla |
+   | **Repetir la serie de este estado** | borra las fotos tomadas del estado en curso y empieza la serie desde la primera |
+   | **Repetir el estado anterior** | descarta el último estado guardado, lo deja listo para medir de nuevo y **devuelve su lectura** (azimut, elipticidad, DOP) a los campos: si lo que estaba mal era un número escrito, se corrige sin volver a medir la referencia |
+
+   Al descartar un estado, el que se sugiere vuelve a ser ese mismo y cualquier cálculo hecho
+   con los estados anteriores deja de valer hasta calcular otra vez.
 
    ![Calibración: estado 5 de 7, serie tomada y lectura escrita](docs/polarimetro_10_calibracion_estado.png)
 
@@ -455,6 +471,8 @@ vista** la devuelve a su posición inicial. La esfera se actualiza sola con cada
 
 Tiene dos opciones:
 
+![Esfera de Poincaré, opción Promedio: el estado del haz como un punto](docs/polarimetro_15_esfera_promedio.png)
+
 - **Promedio.** El estado de polarización de todo el haz como un solo punto. El programa
   **detecta dónde vive el haz** y promedia solo ahí, sin el fondo negro: suaviza S₀, toma
   como pico un percentil alto (un píxel caliente no manda) y se queda con la región
@@ -471,6 +489,18 @@ Tiene dos opciones:
   distinta polarización, aunque el promedio quede cerca del centro. Los puntos se dibujan
   donde se midieron, sin forzarlos a la superficie: un píxel ruidoso cae dentro, y un DOP
   mayor que 1 (fotos incoherentes) cae fuera.
+
+Un haz uniforme (un solo estado, con el ruido de las fotos) da una nube pequeña y compacta
+alrededor del promedio:
+
+![Esfera de Poincaré, opción Píxeles, haz uniforme](docs/polarimetro_16_esfera_pixeles_uniforme.png)
+
+Un haz con zonas distintas lo muestra directamente. Aquí, polarización lineal radial (todos
+los azimuts, que dibujan el ecuador como un anillo) más un disco circular derecho (la mancha
+cerca del polo R). El promedio cae casi en el centro, con DOP 0.06, pero el DOP medio por píxel
+es 0.85: cada píxel está polarizado, el promedio no.
+
+![Esfera de Poincaré, opción Píxeles, haz con zonas de distinta polarización](docs/polarimetro_17_esfera_pixeles_estructura.png)
 
 Para distinguir *despolarización* de *variación espacial* el panel da, en la opción de
 píxeles, el **DOP medio por píxel** y la **dispersión** (ángulo RMS entre los píxeles y el
@@ -996,6 +1026,10 @@ la extinción finita sin modelar ninguno.
    3. Retira la referencia.
    4. Toma la serie completa de la cámara.
    5. Escribe la lectura y pulsa **Guardar estado**.
+
+   Si algo sale mal: **Repetir el paso anterior** (la última foto), **Repetir la serie de
+   este estado** (desde la primera foto) o **Repetir el estado anterior** (descarta el
+   último estado guardado y devuelve su lectura a los campos).
 5. **Calcular calibración.**
 
 **Cuántos estados:** H, V, +45, −45, R y L alcanzan. Con solo uno circular hay
@@ -1031,12 +1065,15 @@ El mapa en falso color usa la convención habitual: **tono = azimut**,
 color dice en qué dirección vibra la luz y lo saturado dice cuánta de esa luz
 está polarizada.
 
-**Repetir este dato** descarta la última medida y vuelve a pedirla, para cuando
-se movió algo o quedó saturada.
+**Repetir el paso anterior** descarta la última medida y vuelve a pedirla, para cuando
+se movió algo o quedó saturada. En la calibración hay además **Repetir la serie de este
+estado** (empezar la serie otra vez) y **Repetir el estado anterior** (descartar el último
+estado guardado y recuperar su lectura de referencia en los campos).
 
 ## Las dos visualizaciones
 
-Sobre la imagen de polarización hay dos botones, que se pueden usar a la vez:
+Sobre la imagen de polarización hay dos botones, que se pueden usar a la vez (el tercero,
+**Esfera de Poincaré**, abre su propia ventana: [3.5](#35-esfera-de-poincaré)):
 
 **Elipse por píxel** — al hacer click en un punto de la imagen dibuja la elipse
 de polarización de ese píxel: la figura que traza el campo eléctrico. Los
@@ -1138,6 +1175,8 @@ polarizador a −2°) se arma con el producto de Mueller. Los tests comprueban:
 - que el retardo y los desfases se estiman;
 - que se detectan los conjuntos de estados ambiguos;
 - que la convención de S₃ de los pasos es la del programa;
-- que una W solo se aplica a la misma serie.
+- que una W solo se aplica a la misma serie;
+- que repetir el estado anterior saca el último estado de la sesión, devuelve la lectura
+  que se había escrito y deja consistentes los estados, las intensidades y los nombres.
 - que el residuo no depende de la escala de la W calibrada;
 - que el esquema de cada montaje pone la lámina antes del polarizador.

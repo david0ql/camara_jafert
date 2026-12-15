@@ -873,7 +873,9 @@ PASOS_CALIBRACION = (
      "con el generador; b) mide con el polarimetro de referencia y anota azimut, "
      "elipticidad y DOP; c) retira el polarimetro sin tocar nada mas; d) toma la serie "
      "completa de la camara siguiendo la guia; e) escribe la lectura y pulsa 'Guardar "
-     "estado'."),
+     "estado'. Si algo sale mal: 'Repetir el paso anterior' vuelve a la ultima foto, "
+     "'Repetir la serie de este estado' empieza la serie de cero y 'Repetir el estado "
+     "anterior' descarta el ultimo estado guardado y devuelve su lectura a los campos."),
     ("Calcular",
      "Con estados suficientes, 'Calcular calibracion' ajusta la matriz del instrumento. "
      "Compara el error en la esfera de Poincare sin y con calibracion, y la validacion "
@@ -1134,6 +1136,22 @@ def crear_calibracion(metodo: str, angulos_deg, retardo_deg: float, intensidades
     else:
         cal["lamina"] = retardo_de_estatico(w)
     return cal
+
+
+def quitar_ultimo_estado(ses: dict) -> tuple[float, float, float] | None:
+    """Saca el ultimo estado guardado de la sesion de calibracion para repetirlo.
+
+    Devuelve la lectura de referencia que se habia escrito (azimut, elipticidad, DOP),
+    para volver a ponerla en los campos y corregir solo lo que estaba mal; None si no
+    habia estados. Lo que se calculo con esos estados deja de valer.
+    """
+    if not ses["estados"]:
+        return None
+    for clave in ("estados", "intensidades", "nombres"):
+        ses[clave].pop()
+    ses["calculada"] = False
+    lecturas = ses.get("lecturas") or []
+    return lecturas.pop() if lecturas else None
 
 
 def calibracion_aplica(cal: dict | None, metodo: str, angulos_deg=None) -> bool:
@@ -1821,7 +1839,7 @@ class PolarimetroGUI:
             self.metodo, self.angulos, self.retardo = "dinamico", angulos, retardo
             self.pasos = pasos_dinamicos(angulos)
         self.calibrando = True
-        self.sesion_cal = {"estados": [], "intensidades": [], "nombres": [],
+        self.sesion_cal = {"estados": [], "intensidades": [], "nombres": [], "lecturas": [],
                            "desfase": desfase, "invertir": bool(self.var_invertir.get())}
         self._pantalla_medida()
 
@@ -1899,7 +1917,7 @@ class PolarimetroGUI:
         self.btn_tomar = ttk.Button(izq, text="Tomar fotografia", style="Neon.TButton",
                                     command=self.tomar)
         self.btn_tomar.pack(fill="x", pady=(8, 0))
-        self.btn_repetir = ttk.Button(izq, text="Repetir este dato", command=self.repetir)
+        self.btn_repetir = ttk.Button(izq, text="Repetir el paso anterior", command=self.repetir)
         self.btn_repetir.pack(fill="x", pady=(4, 0))
 
         self.var_usar_cal = tk.BooleanVar(value=self.usar_cal)
@@ -2319,7 +2337,6 @@ class PolarimetroGUI:
         top.minsize(380, 460)
         top.protocol("WM_DELETE_WINDOW", self._cerrar_esfera)
         self.win_esfera = top
-        self.var_modo_esfera = tk.StringVar(value=self.modo_esfera)
         barra = ttk.Frame(top, padding=(10, 8, 10, 0))
         barra.pack(fill="x")
         ttk.Label(barra, text="ESFERA DE POINCARE", font=("Consolas", 10, "bold"),
@@ -2327,14 +2344,17 @@ class PolarimetroGUI:
         ttk.Button(barra, text="Reiniciar vista", command=self._reiniciar_esfera).pack(side="right")
         opciones = ttk.Frame(top, padding=(10, 6, 10, 0))
         opciones.pack(fill="x")
+        self.btns_esfera = {}
         for texto, valor in (("Promedio", "promedio"), ("Pixeles", "pixeles")):
-            ttk.Radiobutton(opciones, text=texto, value=valor, variable=self.var_modo_esfera,
-                            command=self._cambiar_modo_esfera).pack(side="left", padx=(0, 16))
+            b = ttk.Button(opciones, text=texto, command=lambda v=valor: self._cambiar_modo_esfera(v))
+            b.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            self.btns_esfera[valor] = b
+        self._marcar_modo_esfera()
         self.canvas_esfera = tk.Canvas(top, background=CYBER["hundido"], highlightthickness=1,
                                        highlightbackground=CYBER["borde"], cursor="fleur")
         self.canvas_esfera.pack(fill="both", expand=True, padx=10, pady=8)
         self.lbl_esfera = ttk.Label(top, text="", font=("Consolas", 9), justify="left",
-                                    foreground=CYBER["texto"])
+                                    foreground=CYBER["texto"], wraplength=520)
         self.lbl_esfera.pack(anchor="w", padx=10)
         ttk.Label(top, text="arrastra para girar - doble click: vista inicial\n"
                             "promedio: el haz entero, sin el fondo negro (punto adentro si DOP < 1)\n"
@@ -2355,9 +2375,17 @@ class PolarimetroGUI:
             win.destroy()
         self.win_esfera = None
 
-    def _cambiar_modo_esfera(self) -> None:
-        self.modo_esfera = self.var_modo_esfera.get()
+    def _cambiar_modo_esfera(self, modo: str) -> None:
+        self.modo_esfera = modo
+        self._marcar_modo_esfera()
         self._dibujar_esfera()
+
+    def _marcar_modo_esfera(self) -> None:
+        """La opcion activa se ve como el resto de los botones de modo: Neon y 'ON'."""
+        for modo, b in self.btns_esfera.items():
+            activo = modo == self.modo_esfera
+            b.config(text=f"{modo.capitalize()}{'  ON' if activo else ''}",
+                     style="Neon.TButton" if activo else "TButton")
 
     def _reiniciar_esfera(self) -> None:
         self.vista_esfera = list(VISTA_ESFERA)
@@ -2465,8 +2493,11 @@ class PolarimetroGUI:
         self.btn_guardar_estado = ttk.Button(f, text="Guardar estado", style="Neon.TButton",
                                              command=self._guardar_estado_cal)
         self.btn_guardar_estado.pack(fill="x", pady=(6, 0))
-        self.btn_descartar_estado = ttk.Button(f, text="Descartar el ultimo estado",
-                                               command=self._descartar_estado_cal)
+        self.btn_repetir_serie = ttk.Button(f, text="Repetir la serie de este estado",
+                                            command=self._repetir_serie_cal)
+        self.btn_repetir_serie.pack(fill="x", pady=(4, 0))
+        self.btn_descartar_estado = ttk.Button(f, text="Repetir el estado anterior",
+                                               command=self._repetir_estado_anterior)
         self.btn_descartar_estado.pack(fill="x", pady=(4, 0))
         self.btn_calcular_cal = ttk.Button(f, text="Calcular calibracion",
                                            command=self._calcular_calibracion)
@@ -2493,6 +2524,7 @@ class PolarimetroGUI:
                                          "del polarimetro de referencia y pulsa 'Guardar estado'.")
         self.btn_guardar_estado.config(state="normal" if listo else "disabled")
         self.btn_descartar_estado.config(state="normal" if k else "disabled")
+        self.btn_repetir_serie.config(state="normal" if self.medidas else "disabled")
         problema = (problema_de_estados(ses["estados"]) if k
                     else f"faltan estados: minimo {MIN_ESTADOS_CAL}, recomendados 7")
         self.btn_calcular_cal.config(state="disabled" if problema else "normal")
@@ -2527,6 +2559,8 @@ class PolarimetroGUI:
         ses["nombres"].append(ESTADOS_SUGERIDOS[k][0] if k < len(ESTADOS_SUGERIDOS)
                               else f"extra {k + 1}")
         ses["estados"].append(s)
+        ses.setdefault("lecturas", []).append(
+            (leer(self.var_ref_azimut), leer(self.var_ref_elip), leer(self.var_ref_dop)))
         ses["intensidades"].append(medias)
         ses["calculada"] = False
         self.var_ref_azimut.set("")
@@ -2537,13 +2571,26 @@ class PolarimetroGUI:
         self._recalcular()
         self._refrescar_paso()
 
-    def _descartar_estado_cal(self) -> None:
-        ses = self.sesion_cal
-        if ses["estados"]:
-            for clave in ("estados", "intensidades", "nombres"):
-                ses[clave].pop()
-            ses["calculada"] = False
+    def _repetir_serie_cal(self) -> None:
+        """Vuelve a la primera foto del estado en curso: la serie se mide otra vez."""
+        self.medidas.clear()
+        self.paso_actual = 0
+        self.lbl_cal_aviso.config(text="")
+        self._recalcular()
         self._refrescar_paso()
+
+    def _repetir_estado_anterior(self) -> None:
+        """Descarta el ultimo estado guardado y lo deja listo para medirlo de nuevo.
+
+        La lectura de referencia vuelve a los campos: si lo que estaba mal era un
+        numero escrito, se corrige sin medir otra vez la referencia.
+        """
+        lectura = quitar_ultimo_estado(self.sesion_cal)
+        if lectura is not None:
+            for var, valor in zip((self.var_ref_azimut, self.var_ref_elip, self.var_ref_dop),
+                                  lectura):
+                var.set(f"{valor:g}")
+        self._repetir_serie_cal()
 
     def _calcular_calibracion(self) -> None:
         from tkinter import messagebox
@@ -3783,6 +3830,20 @@ def test_el_texto_de_la_esfera_dice_el_estado_y_la_dispersion():
     prom_bajo = dict(prom, dispersion_deg=float("nan"))
     assert "n/d" in texto_esfera(prom_bajo, 100, "pixeles")
     assert "sin haz" in texto_esfera(None, 0, "pixeles")
+
+
+def test_repetir_el_estado_anterior_saca_el_ultimo_y_devuelve_su_lectura():
+    ses = {"estados": [np.array([1.0, 1, 0, 0]), np.array([1.0, -1, 0, 0])],
+           "intensidades": [np.ones(4), 2 * np.ones(4)], "nombres": ["H", "V"],
+           "lecturas": [(0.0, 0.0, 1.0), (90.0, 2.0, 0.98)], "calculada": True}
+    assert quitar_ultimo_estado(ses) == (90.0, 2.0, 0.98)
+    assert ses["nombres"] == ["H"] and len(ses["estados"]) == len(ses["intensidades"]) == 1
+    assert ses["lecturas"] == [(0.0, 0.0, 1.0)] and ses["calculada"] is False
+    assert quitar_ultimo_estado(ses) == (0.0, 0.0, 1.0)
+    assert quitar_ultimo_estado(ses) is None and ses["estados"] == []
+    # Una sesion vieja, sin lecturas guardadas, tambien se puede retroceder.
+    vieja = {"estados": [np.ones(4)], "intensidades": [np.ones(4)], "nombres": ["H"]}
+    assert quitar_ultimo_estado(vieja) is None and vieja["estados"] == []
 
 
 def test_la_intensidad_del_haz_promedia_solo_el_haz_y_avisa_saturacion():
