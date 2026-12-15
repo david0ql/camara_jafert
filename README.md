@@ -218,6 +218,8 @@ cap. 6. Usa la misma capa de cámara que `camara.exe`.
   polarizar y sin señal, con leyenda.
 - **Elipse por píxel**: click en la imagen y se dibuja la elipse de polarización de ese
   punto, con su azimut, elipticidad, DOP y sentido de giro.
+- **Esfera de Poincaré**: una tercera vista, en su ventana, con el estado promedio del haz
+  o la distribución de los píxeles ([sección 3.5](#35-esfera-de-poincaré)).
 - **Controles de sanidad**: aviso de DOP > 1 (fotos que no describen el mismo estado),
   residuo del ajuste en el dinámico, aviso de offset sin dark frame y de ajustes que
   rompen la linealidad.
@@ -441,6 +443,41 @@ alcanzan. Con el 7.º estado (elíptico) se agrega una **validación cruzada**.
    mueve algo del polarímetro de imagen, hay que recalibrar.
 
    ![Medida dinámica con la calibración aplicada](docs/polarimetro_12_medida_calibrada.png)
+
+## 3.5 Esfera de Poincaré
+
+El botón **Esfera de Poincaré** (debajo de *Mapa de estados* y *Elipse por píxel*) abre una
+ventana con la esfera. Cada estado de polarización es un punto `(S₁, S₂, S₃)/S₀`: los seis
+estados cardinales están rotulados (H, V, +45, −45, R, L), el ecuador son los lineales, los
+polos son circular derecha e izquierda y un estado parcialmente polarizado cae **dentro**, a
+distancia DOP del centro. Se gira arrastrando con el ratón; doble click o **Reiniciar
+vista** la devuelve a su posición inicial. La esfera se actualiza sola con cada medida.
+
+Tiene dos opciones:
+
+- **Promedio.** El estado de polarización de todo el haz como un solo punto. El programa
+  **detecta dónde vive el haz** y promedia solo ahí, sin el fondo negro: suaviza S₀, toma
+  como pico un percentil alto (un píxel caliente no manda) y se queda con la región
+  conectada más grande por encima del 20 % del pico. El punto es la suma de los Stokes sobre
+  esa región, o sea el promedio ponderado por potencia, lo que mediría un polarímetro de
+  punto que recoge todo el haz. Se dibuja con su proyección sobre la superficie (el estado
+  que tendría con DOP = 1), y debajo van el azimut, la elipticidad, el DOP y cuánta imagen
+  ocupa el haz.
+- **Píxeles.** Un punto por cada píxel del haz, dibujado como **densidad** (más brillante
+  donde caen más píxeles, en escala logarítmica; la cara de atrás de la esfera más tenue)
+  con el promedio encima como una cruz. Vale la pena porque dice cosas que el promedio
+  esconde: una nube pequeña y redonda es un haz uniforme; una nube alargada hacia el
+  centro son píxeles tenues con mucho ruido; dos nubes separadas son un haz con zonas de
+  distinta polarización, aunque el promedio quede cerca del centro. Los puntos se dibujan
+  donde se midieron, sin forzarlos a la superficie: un píxel ruidoso cae dentro, y un DOP
+  mayor que 1 (fotos incoherentes) cae fuera.
+
+Para distinguir *despolarización* de *variación espacial* el panel da, en la opción de
+píxeles, el **DOP medio por píxel** y la **dispersión** (ángulo RMS entre los píxeles y el
+estado promedio). Un haz mitad horizontal y mitad vertical da un DOP del promedio ≈ 0 pero
+un DOP por píxel ≈ 1: cada píxel está polarizado, el promedio no. La dispersión solo se
+define si el promedio conserva algo de dirección (DOP del promedio mayor que 0.2); si no,
+dice «n/d».
 
 > **Lo que cuenta en la medida real:**
 > - El láser debe estar estable durante cada serie (encendido 30–60 min antes).
@@ -1024,6 +1061,26 @@ lugar de obligar a interpretar un tono:
 Los umbrales son convenciones de lectura, no física: la polarización es un
 continuo y los cortes solo sirven para ponerle nombre. Están declarados juntos
 al principio del archivo para poder cambiarlos.
+
+## La esfera de Poincaré
+
+Tercera visualización, en su propia ventana (ver [3.5](#35-esfera-de-poincaré)). Todo está
+en funciones puras y sin pantalla: `mascara_del_haz` (la región del haz), `estado_promedio`
+(Stokes sumados sobre la máscara, con el DOP del promedio, el DOP medio por píxel y la
+dispersión), `puntos_en_esfera` (la nube `(S₁,S₂,S₃)/S₀`, submuestreada a 40 000 puntos con
+semilla fija) y `vista_poincare` (la imagen). La esfera se dibuja con cv2 sobre una imagen
+BGR y no con matplotlib, que pesaría mucho en el `.exe`: proyección ortográfica con azimut y
+elevación (`_rotar_esfera`), tres círculos máximos con la cara de atrás más tenue, densidad
+con `COLORMAP_INFERNO` y los seis estados rotulados. Parámetros con nombre al principio de
+la sección: `FRACCION_HAZ_ESFERA = 0.2`, `MAX_PUNTOS_ESFERA`, `DOP_MIN_DISPERSION = 0.2`.
+
+Los tests simulan un haz gaussiano con ruido gaussiano en cada foto y fondo, lo pasan por la
+inversión real y comprueban que la máscara deja fuera el fondo, un píxel caliente y una mota
+brillante; que el estado promedio recupera el estado dado (0.01) mientras que promediar
+todos los píxeles, fondo incluido, lo pierde; que un haz mitad H mitad V da DOP ≈ 0 en el
+promedio y ≈ 1 por píxel; que la dispersión crece con el ruido; que los puntos ruidosos no se
+fuerzan a la superficie; y que la proyección pone cada polo donde dice su nombre y el punto
+del promedio cae en el píxel que predice la vista.
 
 ## Control de sanidad
 

@@ -563,6 +563,234 @@ def imagen_estados(p: dict[str, np.ndarray]) -> np.ndarray:
     return paleta[clasificar(p)]
 
 
+# --- esfera de Poincare --------------------------------------------------------
+# Cada estado de polarizacion es un punto (S1, S2, S3) / S0 de la esfera unidad: los
+# polos son circular derecha (S3 > 0) e izquierda, el ecuador son los lineales y un
+# estado parcialmente polarizado cae adentro, a distancia DOP del centro. Hay dos
+# lecturas: el estado promedio del haz (un punto) y la distribucion de los pixeles
+# (una nube), que dice cuanto varia la polarizacion dentro del haz y cuanto ruido hay.
+
+FRACCION_HAZ_ESFERA = 0.2       # del pico del haz: por debajo ya es fondo y no promedia
+DOP_MIN_DISPERSION = 0.2        # con menos DOP en el promedio, su direccion no sirve de referencia
+MAX_PUNTOS_ESFERA = 40000       # la nube se submuestrea: mas puntos no cambian lo que se ve
+VISTA_ESFERA = (-35.0, 20.0)    # azimut y elevacion de la camara al abrir, en grados
+
+
+def mascara_del_haz(s0, fraccion: float = FRACCION_HAZ_ESFERA) -> np.ndarray:
+    """Los pixeles donde vive el haz, para no promediar el fondo negro.
+
+    Se suaviza S0 (el ruido de un pixel no debe abrir ni cerrar la mascara), se toma
+    como pico un percentil alto y no el maximo (un pixel caliente no manda), y se queda
+    con la region conectada mas grande por encima de la fraccion del pico.
+    """
+    import cv2
+    s0 = np.nan_to_num(np.asarray(s0, dtype=np.float64))
+    if s0.ndim != 2 or s0.size == 0:
+        raise ValueError("S0 tiene que ser una imagen")
+    suave = cv2.blur(s0, (5, 5))
+    pico = float(np.percentile(suave, 99.9))
+    if pico <= 0:
+        return np.zeros(s0.shape, dtype=bool)
+    candidatos = ((suave >= fraccion * pico) & (s0 > 0)).astype(np.uint8)
+    n, etiquetas, stats, _ = cv2.connectedComponentsWithStats(candidatos, connectivity=8)
+    if n <= 1:
+        return np.zeros(s0.shape, dtype=bool)
+    mayor = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    return etiquetas == mayor
+
+
+def puntos_en_esfera(p: dict[str, np.ndarray], mascara, max_puntos: int = MAX_PUNTOS_ESFERA,
+                     semilla: int = 0) -> np.ndarray:
+    """(K, 3): (S1, S2, S3) / S0 de los pixeles de la mascara, submuestreado a max_puntos.
+
+    Se divide por S0 y no por la norma, asi un pixel despolarizado o ruidoso cae
+    adentro de la esfera y uno con DOP > 1 (fotos incoherentes) cae afuera: lo que se
+    ve es lo que se midio, sin forzarlo a la superficie.
+    """
+    s0 = np.asarray(p["S0"], dtype=np.float64)[mascara]
+    ok = s0 > 0
+    pts = np.stack([np.asarray(p[k], dtype=np.float64)[mascara][ok] / s0[ok]
+                    for k in ("S1", "S2", "S3")], axis=1)
+    if len(pts) > max_puntos:
+        pts = pts[np.random.default_rng(semilla).choice(len(pts), max_puntos, replace=False)]
+    return pts
+
+
+def estado_promedio(p: dict[str, np.ndarray], mascara) -> dict[str, float]:
+    """El estado de polarizacion del haz entero: Stokes sumados sobre la mascara.
+
+    Es el promedio ponderado por potencia, lo que mediria un polarimetro de punto
+    que recoge todo el haz. Si la polarizacion cambia de un pixel a otro, el DOP del
+    promedio baja aunque cada pixel este polarizado. Dos numeros lo separan de la
+    despolarizacion real: DOP_pixeles, el DOP medio de los pixeles (ponderado por
+    potencia, alto si cada pixel esta polarizado), y la dispersion, el angulo RMS entre
+    los estados de los pixeles y el estado promedio (solo se define si el promedio
+    conserva algo de direccion: con DOP del promedio bajo, la direccion es ruido).
+    """
+    mascara = np.asarray(mascara, dtype=bool)
+    n = int(mascara.sum())
+    if n == 0:
+        raise ValueError("no hay haz: ningun pixel por encima del umbral")
+    suma = np.array([float(np.sum(np.asarray(p[k], dtype=np.float64)[mascara]))
+                     for k in ("S0", "S1", "S2", "S3")])
+    if suma[0] <= 0:
+        raise ValueError("el haz no tiene luz")
+    medio = suma / suma[0]
+    q = parametros(suma)
+    pts = puntos_en_esfera(p, mascara, max_puntos=10 ** 9)
+    norma = np.linalg.norm(pts, axis=1)
+    direccion = np.linalg.norm(medio[1:])
+    dop_pixeles = float(np.sqrt(np.asarray(p["S1"], dtype=np.float64)[mascara] ** 2
+                                + np.asarray(p["S2"], dtype=np.float64)[mascara] ** 2
+                                + np.asarray(p["S3"], dtype=np.float64)[mascara] ** 2).sum()
+                        / suma[0])
+    if direccion > DOP_MIN_DISPERSION and len(pts):
+        u = pts[norma > 1e-12] / norma[norma > 1e-12, None]
+        cos = np.clip(u @ (medio[1:] / direccion), -1.0, 1.0)
+        dispersion = float(np.degrees(np.sqrt(np.mean(np.arccos(cos) ** 2)))) if len(u) else 0.0
+    else:
+        dispersion = float("nan")
+    return {"n": n, "S0": float(suma[0]), "S1n": float(medio[1]), "S2n": float(medio[2]),
+            "S3n": float(medio[3]), "DOP": float(q["DOP"]), "azimut": float(q["azimut"]),
+            "elipticidad": float(q["elipticidad"]), "dispersion_deg": dispersion,
+            "DOP_pixeles": dop_pixeles,
+            "fraccion_imagen": n / mascara.size}
+
+
+def _rotar_esfera(v, azimut_deg: float, elevacion_deg: float) -> np.ndarray:
+    """Gira puntos de la esfera para mirarlos desde otro lado.
+
+    Primero alrededor de S3 (azimut) y despues inclinando (elevacion). Salida: x hacia
+    la derecha de la pantalla, z hacia arriba, y la profundidad (y < 0 = cara que mira
+    al observador). Con azimut 0 y elevacion 0, S1 queda a la derecha y S3 arriba.
+    """
+    a, e = np.deg2rad(azimut_deg), np.deg2rad(elevacion_deg)
+    ca, sa, ce, se = np.cos(a), np.sin(a), np.cos(e), np.sin(e)
+    v = np.asarray(v, dtype=np.float64)
+    x1, y1, z1 = ca * v[..., 0] - sa * v[..., 1], sa * v[..., 0] + ca * v[..., 1], v[..., 2]
+    return np.stack([x1, ce * y1 - se * z1, se * y1 + ce * z1], axis=-1)
+
+
+def _hex_bgr(color: str) -> tuple[int, int, int]:
+    return int(color[5:7], 16), int(color[3:5], 16), int(color[1:3], 16)
+
+
+# Polos y ejes de la esfera: nombre en pantalla y vector.
+EJES_ESFERA = (("H", (1, 0, 0)), ("V", (-1, 0, 0)), ("+45", (0, 1, 0)), ("-45", (0, -1, 0)),
+               ("R", (0, 0, 1)), ("L", (0, 0, -1)))
+
+
+def vista_poincare(puntos, promedio: dict | None, modo: str = "pixeles",
+                   azimut_deg: float = VISTA_ESFERA[0], elevacion_deg: float = VISTA_ESFERA[1],
+                   tam: int = 420) -> np.ndarray:
+    """La esfera de Poincare como imagen BGR de tam x tam.
+
+    modo "promedio": el estado promedio del haz como un punto (adentro de la esfera si
+    el DOP del promedio es menor que 1) con su proyeccion sobre la superficie.
+    modo "pixeles": la nube de estados de cada pixel como densidad (mas brillante donde
+    hay mas pixeles, en escala logaritmica), con la cara de atras mas tenue, y el
+    promedio encima como cruz. Se dibuja con cv2 y no con matplotlib, que pesaria mucho
+    en el .exe.
+    """
+    import cv2
+    if modo not in ("promedio", "pixeles"):
+        raise ValueError("el modo es 'promedio' o 'pixeles'")
+    fondo = np.array(_hex_bgr(CYBER["hundido"]), dtype=np.float64)
+    img = np.empty((tam, tam, 3), dtype=np.float64)
+    img[:] = fondo
+    cx = cy = tam / 2.0
+    radio = tam * 0.36
+
+    def pantalla(v):
+        r = _rotar_esfera(v, azimut_deg, elevacion_deg)
+        return cx + radio * r[..., 0], cy - radio * r[..., 2], r[..., 1]
+
+    def a_u8():
+        return np.clip(img, 0, 255).astype(np.uint8)
+
+    def circulo_maximo(eje: int) -> None:
+        """Un circulo maximo, la cara de atras tenue y la de adelante mas clara."""
+        t = np.linspace(0.0, 2.0 * np.pi, 181)
+        c, s, z = np.cos(t), np.sin(t), np.zeros_like(t)
+        pts = np.stack([(c, s, z), (c, z, s), (z, c, s)][eje], axis=1)
+        x, y, prof = pantalla(pts)
+        for i in range(len(t) - 1):
+            frente = (prof[i] + prof[i + 1]) < 0
+            color = _hex_bgr(CYBER["tenue"]) if frente else _hex_bgr(CYBER["borde"])
+            cv2.line(lienzo, (int(x[i]), int(y[i])), (int(x[i + 1]), int(y[i + 1])),
+                     color, 1, cv2.LINE_AA)
+
+    lienzo = a_u8()
+    cv2.circle(lienzo, (int(cx), int(cy)), int(radio), _hex_bgr(CYBER["borde"]), 1, cv2.LINE_AA)
+    for eje in range(3):
+        circulo_maximo(eje)
+    img[:] = lienzo
+
+    if modo == "pixeles" and puntos is not None and len(puntos):
+        x, y, prof = pantalla(np.asarray(puntos, dtype=np.float64))
+        ix = np.clip(np.rint(x).astype(int), 0, tam - 1)
+        iy = np.clip(np.rint(y).astype(int), 0, tam - 1)
+        capas = []
+        for cara in (prof >= 0, prof < 0):          # primero la de atras, luego la de adelante
+            h = np.bincount(iy[cara] * tam + ix[cara], minlength=tam * tam
+                            ).reshape(tam, tam).astype(np.float64)
+            capas.append(cv2.GaussianBlur(h, (0, 0), 1.6))
+        tope = max(float(capas[0].max()), float(capas[1].max()), 1e-12)
+        for capa, ganancia in zip(capas, (0.55, 1.0)):
+            v = np.log1p(capa * (200.0 / tope)) / np.log1p(200.0)
+            mapa = cv2.applyColorMap((np.clip(v, 0, 1) * 255).astype(np.uint8),
+                                     cv2.COLORMAP_INFERNO).astype(np.float64)
+            a = np.clip(v * 1.6, 0.0, 1.0)[..., None] * ganancia
+            img[:] = img * (1.0 - a) + mapa * a
+    lienzo = a_u8()
+
+    # Ejes con nombre: los seis estados cardinales.
+    for nombre, v in EJES_ESFERA:
+        x, y, prof = pantalla(np.array(v, dtype=np.float64) * 1.0)
+        color = _hex_bgr(CYBER["texto"] if prof < 0 else CYBER["tenue"])
+        cv2.circle(lienzo, (int(x), int(y)), 3, color, -1, cv2.LINE_AA)
+        xl, yl, _p = pantalla(np.array(v, dtype=np.float64) * 1.16)
+        (tw, th), _b = cv2.getTextSize(nombre, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
+        cv2.putText(lienzo, nombre, (int(xl - tw / 2), int(yl + th / 2)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.42, color, 1, cv2.LINE_AA)
+
+    if promedio is not None:
+        m = np.array([promedio["S1n"], promedio["S2n"], promedio["S3n"]], dtype=np.float64)
+        x, y, _p = pantalla(m)
+        x0, y0, _p0 = pantalla(np.zeros(3))
+        neon = _hex_bgr(CYBER["neon"])
+        if modo == "promedio":
+            cv2.line(lienzo, (int(x0), int(y0)), (int(x), int(y)), neon, 1, cv2.LINE_AA)
+            norma = float(np.linalg.norm(m))
+            if norma > 1e-9:                         # donde caeria con DOP = 1
+                xs, ys, _ps = pantalla(m / norma)
+                cv2.circle(lienzo, (int(xs), int(ys)), 5, neon, 1, cv2.LINE_AA)
+            cv2.circle(lienzo, (int(x), int(y)), 6, _hex_bgr(CYBER["neon2"]), -1, cv2.LINE_AA)
+            cv2.circle(lienzo, (int(x), int(y)), 8, (255, 255, 255), 1, cv2.LINE_AA)
+        else:
+            d = 6
+            cv2.line(lienzo, (int(x) - d, int(y)), (int(x) + d, int(y)), neon, 2, cv2.LINE_AA)
+            cv2.line(lienzo, (int(x), int(y) - d), (int(x), int(y) + d), neon, 2, cv2.LINE_AA)
+    return lienzo
+
+
+def texto_esfera(promedio: dict | None, n_puntos: int, modo: str) -> str:
+    """Lo que acompaña a la esfera: el estado promedio y que tan repartida esta la nube."""
+    if promedio is None:
+        return "sin haz que mostrar"
+    lineas = [f"haz: {promedio['n']} pixeles ({promedio['fraccion_imagen'] * 100:.0f}% "
+              "de la imagen)",
+              f"promedio: azimut {promedio['azimut']:.1f} deg   "
+              f"elipticidad {promedio['elipticidad']:+.1f} deg",
+              f"DOP del promedio {promedio['DOP']:.3f}   S3/S0 {promedio['S3n']:+.3f}"]
+    if modo == "pixeles":
+        disp = promedio["dispersion_deg"]
+        lineas.append(f"DOP medio por pixel {promedio['DOP_pixeles']:.3f}   dispersion "
+                      + (f"{disp:.1f} deg RMS" if np.isfinite(disp) else "n/d (DOP del promedio bajo)")
+                      + f"   ({n_puntos} puntos)")
+    return "\n".join(lineas)
+
+
 def exportar(destino: Path, medidas: dict[int, np.ndarray], p: dict[str, np.ndarray],
              formato_fotos: str = ".npy", extra: dict | None = None) -> list[Path]:
     """Guarda las fotografias y la imagen de polarizacion.
@@ -1168,6 +1396,12 @@ class PolarimetroGUI:
         self._disp: dict[str, tuple] = {}     # rectangulo dibujado de cada canvas
         self.modo_estados = False
         self.modo_elipse = False
+        # Esfera de Poincare: ventana aparte, con su propia vista y su cache por version.
+        self.win_esfera = None
+        self.modo_esfera = "promedio"
+        self.vista_esfera = list(VISTA_ESFERA)
+        self._cache_esfera: dict = {}
+        self._esfera_clave = None
         self.pixel_sel: tuple[int, int] | None = None
         # Los mapas se recalculan solo cuando entra una medida, no en cada
         # cuadro: sobre 1280x1024 son varios ms que no hay por que gastar.
@@ -1201,6 +1435,7 @@ class PolarimetroGUI:
         # Cancelar antes de destruir: si queda un after pendiente, se despierta
         # apuntando a widgets muertos y tira "bad window path name".
         self._parar_tick()
+        self._cerrar_esfera()
         self._config_estatica = False       # solo la pantalla del estatico lo vuelve a poner
         for w in self.contenedor.winfo_children():
             w.destroy()
@@ -1727,6 +1962,8 @@ class PolarimetroGUI:
         self.btn_elipse = ttk.Button(fila, text="Elipse por pixel",
                                      command=self.alternar_elipse)
         self.btn_elipse.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self.btn_esfera = ttk.Button(col, text="Esfera de Poincare", command=self.abrir_esfera)
+        self.btn_esfera.pack(fill="x", pady=(4, 0))
 
         # Altura minima chica a proposito: expand=True le da todo lo que sobre,
         # pero si pide mucho, los paneles de abajo quedan cortados.
@@ -2066,6 +2303,129 @@ class PolarimetroGUI:
         montaje = self._montaje_actual()
         lienzo.bind("<Configure>", lambda _e: dibujar_esquema(lienzo, montaje))
         self.win_esquema = top
+
+    # --- esfera de Poincare (tercera vista) ---
+
+    def abrir_esfera(self) -> None:
+        """Abre la esfera de Poincare en su ventana: promedio del haz o nube de pixeles."""
+        tk, ttk = self.tk, self.ttk
+        if self.win_esfera is not None and self.win_esfera.winfo_exists():
+            self.win_esfera.lift()
+            return
+        top = tk.Toplevel(self.root)
+        top.title("Esfera de Poincare")
+        top.configure(background=CYBER["fondo"])
+        top.geometry("560x680")
+        top.minsize(380, 460)
+        top.protocol("WM_DELETE_WINDOW", self._cerrar_esfera)
+        self.win_esfera = top
+        self.var_modo_esfera = tk.StringVar(value=self.modo_esfera)
+        barra = ttk.Frame(top, padding=(10, 8, 10, 0))
+        barra.pack(fill="x")
+        ttk.Label(barra, text="ESFERA DE POINCARE", font=("Consolas", 10, "bold"),
+                  foreground=CYBER["neon2"]).pack(side="left")
+        ttk.Button(barra, text="Reiniciar vista", command=self._reiniciar_esfera).pack(side="right")
+        opciones = ttk.Frame(top, padding=(10, 6, 10, 0))
+        opciones.pack(fill="x")
+        for texto, valor in (("Promedio", "promedio"), ("Pixeles", "pixeles")):
+            ttk.Radiobutton(opciones, text=texto, value=valor, variable=self.var_modo_esfera,
+                            command=self._cambiar_modo_esfera).pack(side="left", padx=(0, 16))
+        self.canvas_esfera = tk.Canvas(top, background=CYBER["hundido"], highlightthickness=1,
+                                       highlightbackground=CYBER["borde"], cursor="fleur")
+        self.canvas_esfera.pack(fill="both", expand=True, padx=10, pady=8)
+        self.lbl_esfera = ttk.Label(top, text="", font=("Consolas", 9), justify="left",
+                                    foreground=CYBER["texto"])
+        self.lbl_esfera.pack(anchor="w", padx=10)
+        ttk.Label(top, text="arrastra para girar - doble click: vista inicial\n"
+                            "promedio: el haz entero, sin el fondo negro (punto adentro si DOP < 1)\n"
+                            "pixeles: un punto por pixel del haz, mas brillante donde hay mas",
+                  font=("Consolas", 8), foreground=CYBER["tenue"], justify="left"
+                  ).pack(anchor="w", padx=10, pady=(2, 8))
+        self.canvas_esfera.bind("<ButtonPress-1>", self._esfera_inicio_giro)
+        self.canvas_esfera.bind("<B1-Motion>", self._esfera_giro)
+        self.canvas_esfera.bind("<Double-Button-1>", lambda _e: self._reiniciar_esfera())
+        self.canvas_esfera.bind("<Configure>", lambda _e: self._dibujar_esfera())
+        self._esfera_id = None
+        self._esfera_clave = None
+        self._dibujar_esfera()
+
+    def _cerrar_esfera(self) -> None:
+        win = getattr(self, "win_esfera", None)
+        if win is not None and win.winfo_exists():
+            win.destroy()
+        self.win_esfera = None
+
+    def _cambiar_modo_esfera(self) -> None:
+        self.modo_esfera = self.var_modo_esfera.get()
+        self._dibujar_esfera()
+
+    def _reiniciar_esfera(self) -> None:
+        self.vista_esfera = list(VISTA_ESFERA)
+        self._dibujar_esfera()
+
+    def _esfera_inicio_giro(self, ev) -> None:
+        self._giro_desde = (ev.x, ev.y)
+
+    def _esfera_giro(self, ev) -> None:
+        x0, y0 = getattr(self, "_giro_desde", (ev.x, ev.y))
+        self.vista_esfera[0] = (self.vista_esfera[0] + 0.6 * (ev.x - x0) + 180.0) % 360.0 - 180.0
+        self.vista_esfera[1] = float(np.clip(self.vista_esfera[1] + 0.6 * (ev.y - y0), -90.0, 90.0))
+        self._giro_desde = (ev.x, ev.y)
+        self._dibujar_esfera()
+
+    def _datos_esfera(self):
+        """(mascara, promedio, puntos) de la medida actual, cacheados por version."""
+        if self.params is None:
+            return None
+        if self._cache_esfera.get("version") != self._version:
+            try:
+                mascara = mascara_del_haz(self.params["S0"])
+                promedio = estado_promedio(self.params, mascara)
+                puntos = puntos_en_esfera(self.params, mascara)
+            except ValueError:
+                mascara = promedio = None
+                puntos = np.zeros((0, 3))
+            self._cache_esfera = {"version": self._version, "datos": (mascara, promedio, puntos)}
+        return self._cache_esfera["datos"]
+
+    def _dibujar_esfera(self) -> None:
+        c = getattr(self, "canvas_esfera", None)
+        if self.win_esfera is None or c is None or not c.winfo_exists():
+            return
+        cw, ch = c.winfo_width(), c.winfo_height()
+        if cw < 50 or ch < 50:
+            return
+        datos = self._datos_esfera()
+        if datos is None:
+            c.delete("all")
+            self._esfera_id = None
+            c.create_text(cw / 2, ch / 2, fill=CYBER["tenue"], font=("Consolas", 9),
+                          text="faltan medidas: la esfera aparece con las primeras")
+            self.lbl_esfera.config(text="")
+            self._esfera_clave = None
+            return
+        _mascara, promedio, puntos = datos
+        tam = int(max(240, min(cw, ch, 700)))
+        img = vista_poincare(puntos, promedio, self.modo_esfera, self.vista_esfera[0],
+                             self.vista_esfera[1], tam)
+        if getattr(self, "_esfera_id", None) is None:
+            c.delete("all")
+        self._pintar(c, img, "_esfera_id")
+        self.lbl_esfera.config(text=texto_esfera(promedio, len(puntos), self.modo_esfera))
+        self._esfera_clave = (self._version, self.modo_esfera, tuple(self.vista_esfera), cw, ch)
+
+    def _actualizar_esfera(self) -> None:
+        """Desde el bucle de dibujo: la esfera sigue a la imagen cuando entra una medida."""
+        c = getattr(self, "canvas_esfera", None)
+        if self.win_esfera is None:
+            return
+        if not self.win_esfera.winfo_exists() or c is None:
+            self.win_esfera = None
+            return
+        clave = (self._version, self.modo_esfera, tuple(self.vista_esfera),
+                 c.winfo_width(), c.winfo_height())
+        if clave != self._esfera_clave:
+            self._dibujar_esfera()
 
     def _cal_activa(self) -> bool:
         """Las medidas usan la W calibrada si hay una de esta misma serie y se pidio."""
@@ -2430,6 +2790,7 @@ class PolarimetroGUI:
                 cv2.drawMarker(mapa, self.pixel_sel, (255, 255, 255),
                                cv2.MARKER_CROSS, max(8, mapa.shape[1] // 40), 1)
             self._pintar(self.canvas_pol, mapa, "_pol_id")
+        self._actualizar_esfera()
         procesar_ajustes(self)
         self._tick_id = self.root.after(
             espera_hasta_proximo(t0, time.perf_counter(), self.INTERVALO_MS), self._tick)
@@ -3278,6 +3639,150 @@ def test_el_informe_de_la_calibracion_estatica_trae_el_retardo():
     texto = texto_informe(cal, informe_calibracion(i, ESTADOS_CAL, cal["matriz"],
                                                    matriz_nominal("estatico", None, 75.0)))
     assert "retardo real de la lamina" in texto and "75.00" in texto and "desfase" not in texto
+
+
+# --- esfera de Poincare --------------------------------------------------------
+
+def _haz_gaussiano(alto=120, ancho=160, sx=30.0, sy=25.0):
+    yy, xx = np.mgrid[0:alto, 0:ancho]
+    return np.exp(-(((xx - ancho / 2) / sx) ** 2 + ((yy - alto / 2) / sy) ** 2))
+
+
+def _mapas_con_ruido(estado, sigma=1.5, fondo=0.0, haz=None, semilla=0):
+    """Las cuatro medidas del estatico de un haz gaussiano con ruido gaussiano en cada foto,
+    ya invertidas a mapas de Stokes: lo mismo que ve el programa."""
+    rng = np.random.default_rng(semilla)
+    haz = _haz_gaussiano() if haz is None else haz
+    estado = np.asarray(estado, dtype=float)
+    s = estado[:, None, None] * 200.0 * haz if estado.ndim == 1 else estado * 200.0 * haz
+    fotos = [intensidad_teorica(s, p.analizador, 0.0 if p.qwp == "fuera" else 90.0)
+             + fondo + rng.normal(0.0, sigma, haz.shape) for p in PASOS_ESTATICO]
+    stokes = stokes_desde_intensidades(*fotos)
+    stokes[0] -= 2.0 * fondo                # el dark que restaria el programa
+    return parametros(stokes), haz
+
+
+def test_la_mascara_del_haz_deja_el_fondo_fuera_y_no_la_mueven_pixeles_calientes():
+    p, haz = _mapas_con_ruido([1.0, 0.5, 0.3, 0.6], sigma=2.0, fondo=8.0)
+    s0 = p["S0"].copy()
+    s0[3, 5] += 5000.0                      # un pixel caliente lejos del haz
+    s0[100:103, 10:13] += 400.0             # una mota brillante separada del haz
+    m = mascara_del_haz(s0)
+    verdad = haz >= FRACCION_HAZ_ESFERA
+    assert not m[3, 5] and not m[101, 11]
+    assert abs(int(m.sum()) - int(verdad.sum())) < 0.05 * verdad.sum()
+    assert m[haz > 0.5].all() and not m[haz < 0.02].any()
+    assert not mascara_del_haz(np.zeros((20, 20))).any()
+
+
+def test_el_estado_promedio_recupera_el_estado_y_no_se_diluye_con_el_fondo():
+    verdad = np.array([1.0, 0.5, 0.3, 0.6])
+    verdad[1:] *= 0.95 / np.linalg.norm(verdad[1:])
+    p, _haz = _mapas_con_ruido(verdad, sigma=2.0, fondo=8.0)
+    m = mascara_del_haz(p["S0"])
+    prom = estado_promedio(p, m)
+    assert [prom["S1n"], prom["S2n"], prom["S3n"]] == [_aprox(v, 0.01) for v in verdad[1:]]
+    assert prom["DOP"] == _aprox(0.95, 0.01) and prom["dispersion_deg"] < 8.0
+    # Promediar todos los pixeles, fondo incluido, deja el promedio sin sentido: el
+    # estado de cada pixel del fondo es ruido puro.
+    ingenuo = np.array([np.nanmean(p[k] / np.where(p["S0"] == 0, np.nan, p["S0"]))
+                        for k in ("S1", "S2", "S3")])
+    assert np.abs(ingenuo - verdad[1:]).max() > 0.3
+    assert 0.1 < prom["fraccion_imagen"] < 0.3
+
+
+def test_el_promedio_separa_variacion_espacial_de_despolarizacion():
+    # Mitad del haz horizontal, mitad vertical: cada pixel esta totalmente polarizado
+    # pero el promedio de todo el haz no lo esta, y la dispersion lo dice.
+    haz = _haz_gaussiano(sx=40.0, sy=40.0)
+    s = np.zeros((4, *haz.shape))
+    s[0] = 1.0
+    s[1, :, :80], s[1, :, 80:] = 1.0, -1.0
+    p, _ = _mapas_con_ruido(s / 1.0 * 1.0, sigma=0.5, haz=haz)
+    prom = estado_promedio(p, mascara_del_haz(p["S0"]))
+    assert prom["DOP"] < 0.15 and prom["DOP_pixeles"] > 0.9       # cada pixel polarizado, el promedio no
+    assert np.isnan(prom["dispersion_deg"])                      # sin direccion media no hay dispersion
+    pts = puntos_en_esfera(p, mascara_del_haz(p["S0"]))
+    assert (pts[:, 0] > 0.8).sum() > 0.3 * len(pts) and (pts[:, 0] < -0.8).sum() > 0.3 * len(pts)
+
+
+def test_la_dispersion_de_la_nube_crece_con_el_ruido():
+    verdad = [1.0, 0.0, 0.0, 0.9]
+    disp = []
+    for sigma in (0.5, 2.0, 6.0):
+        p, _ = _mapas_con_ruido(verdad, sigma=sigma, fondo=4.0, semilla=3)
+        disp.append(estado_promedio(p, mascara_del_haz(p["S0"]))["dispersion_deg"])
+    assert disp[0] < disp[1] < disp[2] and disp[0] < 3.0 and disp[2] > 4.0
+
+
+def test_los_puntos_de_la_esfera_se_submuestrean_y_no_se_fuerzan_a_la_superficie():
+    p, _ = _mapas_con_ruido([1.0, 0.0, 0.0, 0.8], sigma=3.0, fondo=4.0)
+    m = mascara_del_haz(p["S0"])
+    todos = puntos_en_esfera(p, m, max_puntos=10 ** 9)
+    pocos = puntos_en_esfera(p, m, max_puntos=500)
+    assert len(todos) == int(m.sum()) and pocos.shape == (500, 3)
+    assert np.array_equal(pocos, puntos_en_esfera(p, m, max_puntos=500))     # semilla fija
+    # Un pixel con mucho ruido puede quedar adentro (despolarizado) o afuera (DOP > 1):
+    # los puntos se dibujan donde se midieron.
+    norma = np.linalg.norm(todos, axis=1)
+    assert norma.min() < 0.9 and norma.max() > 1.0
+
+
+def test_el_estado_promedio_sin_haz_se_rechaza():
+    import pytest
+    p, _ = _mapas_con_ruido([1.0, 1.0, 0.0, 0.0])
+    with pytest.raises(ValueError, match="no hay haz"):
+        estado_promedio(p, np.zeros(p["S0"].shape, dtype=bool))
+
+
+def test_la_proyeccion_de_la_esfera_pone_cada_polo_donde_dice_el_nombre():
+    h, v, r, l = (np.array(x, dtype=float) for x in ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)))
+    giro = _rotar_esfera(np.stack([h, v, r, l]), 0.0, 0.0)
+    assert giro[0, 0] == _aprox(1.0) and giro[1, 0] == _aprox(-1.0)       # H a la derecha, V a la izquierda
+    assert giro[2, 2] == _aprox(1.0) and giro[3, 2] == _aprox(-1.0)       # R arriba, L abajo
+    for az, el in ((30, 20), (-120, 75), (200, -40)):
+        pts = np.random.default_rng(0).normal(size=(50, 3))
+        assert np.allclose(np.linalg.norm(_rotar_esfera(pts, az, el), axis=1),
+                           np.linalg.norm(pts, axis=1))
+
+
+def test_la_vista_de_la_esfera_dibuja_el_promedio_y_la_nube():
+    import pytest
+    p, _ = _mapas_con_ruido([1.0, 0.6, 0.3, 0.6], sigma=1.5)
+    m = mascara_del_haz(p["S0"])
+    prom, pts = estado_promedio(p, m), puntos_en_esfera(p, m)
+    vacia = vista_poincare(np.zeros((0, 3)), None, "pixeles", tam=300)
+    nube = vista_poincare(pts, prom, "pixeles", tam=300)
+    punto = vista_poincare(pts, prom, "promedio", tam=300)
+    for img in (vacia, nube, punto):
+        assert img.shape == (300, 300, 3) and img.dtype == np.uint8
+    assert np.abs(nube.astype(int) - vacia.astype(int)).sum() > 0
+    assert not np.array_equal(nube, punto)
+    # La nube no se ve en modo promedio: ahi solo esta el punto.
+    assert np.abs(punto.astype(int) - vacia.astype(int)).sum() < np.abs(
+        nube.astype(int) - vacia.astype(int)).sum()
+    # El punto del promedio cae donde lo proyecta la vista: marcado en magenta.
+    az, el, tam = -35.0, 20.0, 300
+    r = _rotar_esfera(np.array([prom["S1n"], prom["S2n"], prom["S3n"]]), az, el)
+    px, py = int(round(tam / 2 + tam * 0.36 * r[0])), int(round(tam / 2 - tam * 0.36 * r[2]))
+    magenta = np.array(_hex_bgr(CYBER["neon2"]))
+    assert np.abs(punto[py, px].astype(int) - magenta).max() <= 3
+    # Girar la vista cambia la imagen.
+    assert not np.array_equal(vista_poincare(pts, prom, "pixeles", 10.0, 20.0, 300), nube)
+    with pytest.raises(ValueError):
+        vista_poincare(pts, prom, "otro")
+
+
+def test_el_texto_de_la_esfera_dice_el_estado_y_la_dispersion():
+    p, _ = _mapas_con_ruido([1.0, 0.0, 0.0, 0.9], sigma=1.0)
+    prom = estado_promedio(p, mascara_del_haz(p["S0"]))
+    assert "DOP del promedio" in texto_esfera(prom, 100, "promedio")
+    assert "dispersion" not in texto_esfera(prom, 100, "promedio")
+    assert "dispersion" in texto_esfera(prom, 100, "pixeles") and "100 puntos" in texto_esfera(prom, 100, "pixeles")
+    assert "DOP medio por pixel" in texto_esfera(prom, 100, "pixeles")
+    prom_bajo = dict(prom, dispersion_deg=float("nan"))
+    assert "n/d" in texto_esfera(prom_bajo, 100, "pixeles")
+    assert "sin haz" in texto_esfera(None, 0, "pixeles")
 
 
 def test_la_intensidad_del_haz_promedia_solo_el_haz_y_avisa_saturacion():
