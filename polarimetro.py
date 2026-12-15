@@ -35,36 +35,73 @@ componente circular en algo medible: S3 se volveria invisible.
 
 De esa ecuacion salen las cuatro medidas clasicas (PASOS_ESTATICO): tres con el
 cuarto de onda fuera (phi = 0) y el analizador a 0, 45 y 90 grados, y una cuarta
-con el cuarto de onda puesto a 0 grados (phi = 90) y el analizador a 45. La
-inversion es directa y exacta, sin ajuste ni minimos cuadrados:
+con la lamina puesta a 0 grados (phi = delta) y el analizador a 45. La inversion
+es directa y exacta, sin ajuste ni minimos cuadrados:
 
-    S0 = I1 + I3        S1 = I1 - I3
-    S2 = 2 I2 - S0      S3 = 2 I4 - S0
+    S0 = I1 + I3        S1 = I1 - I3        S2 = 2 I2 - S0
+    S3 = (2 I4 - S0 - S2 cos(delta)) / sin(delta)
+
+Con un cuarto de onda exacto (delta = 90) queda la forma de Goldstein,
+S3 = 2 I4 - S0. Con cualquier otro delta la cuarta medida trae tambien S2
+(I4 = [S0 + S2 cos(delta) + S3 sin(delta)] / 2), y se resta; tomar S3 = 2 I4 - S0 con otro
+delta sesga S3 en S2 cos(delta) + S3 (sin(delta) - 1). Solo falla si sin(delta) = 0
+(onda completa o media onda): la lamina no convierte la luz circular en lineal y
+S3 no se ve.
 
 METODO DINAMICO
 ---------------
 El polarizador queda fijo a 0 grados y el cuarto de onda gira: en la toma k su eje
-rapido esta a theta_k. Del producto de Mueller polarizador(0) x retardador(theta, 90)
-sale la modulacion de Goldstein (cap. 6, cuarto de onda rotante):
+rapido esta a theta_k. Del producto de Mueller polarizador(0) x retardador(theta, delta)
+sale la modulacion (Goldstein, cap. 6, cuarto de onda rotante, con delta general):
 
-    I(theta) = 1/2 [A - B sin(2 theta) + C cos(4 theta) + D sin(4 theta)]
-    S0 = A - C      S1 = 2 C      S2 = 2 D      S3 = B
+    I(theta) = 1/2 [ S0 + S1 (1 + cos d)/2
+                        + S1 (1 - cos d)/2 cos(4 theta)
+                        + S2 (1 - cos d)/2 sin(4 theta)
+                        - S3 sin d sin(2 theta) ]
+
+Con delta = 90 son las sumas de Fourier del libro (A - B sin 2t + C cos 4t + D sin 4t,
+con S0 = A - C, S1 = 2C, S2 = 2D, S3 = B). Con otro delta cada armonico se escala:
+el de 4 theta lleva (1 - cos d)/2 en vez de 1/2, el de 2 theta lleva sin d, y la
+constante mezcla S0 con S1.
 
 El usuario elige cuantas tomas N, el angulo inicial y el recorrido (360 o 180
 grados); los angulos son inicio + k * recorrido / N, contados de nuevo desde 0 al
-pasar de 360. Los Stokes salen por minimos cuadrados sobre las N tomas, que con
-pasos iguales coincide con las sumas de Fourier del libro. No todo N sirve: sobre
-360 grados fallan 4, 6 y 8 tomas, porque el termino en 4 theta se confunde con los
-otros; la interfaz lo comprueba y sugiere el valor valido mas cercano.
+pasar de 360. Los Stokes salen por minimos cuadrados sobre las N tomas con la fila
+exacta de Mueller de cada toma, que con pasos iguales y delta = 90 coincide con las
+sumas de Fourier del libro. No todo N sirve: sobre 360 grados fallan 4, 6 y 8 tomas,
+porque el termino en 4 theta se confunde con los otros; la interfaz lo comprueba y
+sugiere el valor valido mas cercano.
+
+RETARDO ARBITRARIO
+------------------
+Los dos metodos aceptan cualquier retardo delta (cualquier numero real; solo cuenta
+delta modulo 360), siempre que se conozca. Que valores sirven lo dicen las
+amplificaciones del ruido respecto a un cuarto de onda exacto
+(amplificaciones_de_retardo):
+
+    S3, dinamico:              1 / |sin d|        (se pierde en d = 0, 180, 360)
+    S3, estatico:              sqrt(1 - 2c/3 + c^2) / |sin d|, c = cos d
+                               (arrastra el ruido de las otras tres fotos; peor sobre 90)
+    S1 y S2, dinamico:         1 / (1 - cos d)    (se pierden en d = 0 y 360)
+    S0, dinamico:              sqrt((1 + 2 k^2) / 3), k = (1 + cos d) / (1 - cos d)
+                               (la constante se mezcla con S1; crece cerca de d = 0)
+
+Con AMPLIFICACION_AVISO = 2 el estatico rinde bien entre 32 y 135 grados (y 225 a
+328), el dinamico entre 66 y 150 (y 210 a 294); aviso_de_retardo avisa fuera de eso,
+y problema_de_retardo rechaza lo que no se puede invertir. d = 180 (media onda)
+mide S0, S1 y S2 pero no S3; d = 0 o 360 (sin retardo) no mide nada mas que S0 + S1.
+delta y 360 - delta se distinguen solo por el signo de S3 (el eje rapido vs el lento).
 
 CALIBRACION
 -----------
 Cada foto de una serie es una combinacion lineal de los Stokes: I = W S. Los dos
-metodos usan la W de elementos ideales; el modo de calibracion la mide mandando
-estados conocidos (leidos con un polarimetro de punto de referencia) y ajustando
-I_k = a_k W s_k con la potencia a_k de cada estado libre. La W medida se guarda y
-se aplica a las medidas con la misma serie; en el dinamico ademas se estima el
-retardo real de la lamina y los desfases de los ejes.
+metodos usan la W de elementos ideales (con el retardo nominal que se escribe); el
+modo de calibracion la mide mandando estados conocidos (leidos con un polarimetro
+de punto de referencia) y ajustando I_k = a_k W s_k con la potencia a_k de cada
+estado libre. La W medida se guarda y se aplica a las medidas con la misma serie, y
+absorbe el retardo real sea cual sea; ademas se estima ese retardo (en el dinamico,
+tambien los desfases de los ejes) y se avisa si cae en una zona donde el metodo no
+sirve.
 """
 from __future__ import annotations
 
@@ -97,19 +134,128 @@ class Paso:
     formula: str        # que combinacion de Stokes entrega
 
 
-# Metodo clasico de Goldstein, cap. 6. El cuarto de onda va antes del
-# analizador; en las tres primeras medidas no participa (se retira del camino).
-PASOS_ESTATICO = (
-    Paso(1, "fuera", 0.0, "I1 = (S0 + S1)/2"),
-    Paso(2, "fuera", 45.0, "I2 = (S0 + S2)/2"),
-    Paso(3, "fuera", 90.0, "I3 = (S0 - S1)/2"),
-    Paso(4, "puesto, eje rapido a 0 deg", 45.0, "I4 = (S0 + S3)/2"),
-)
+RETARDO_QWP = 90.0              # el cuarto de onda ideal; cualquier otro retardo se declara
+
+# Calidad del retardo. Cuanto se multiplica el ruido de un parametro de Stokes
+# respecto a un cuarto de onda exacto (amplificaciones_de_retardo): pasado el primer
+# umbral se avisa, pasado el segundo el aviso es grave. Por debajo de SENO_MIN el
+# retardo es media onda u onda completa y S3 sencillamente no se puede medir.
+AMPLIFICACION_AVISO = 2.0
+AMPLIFICACION_GRAVE = 10.0
+SENO_MIN = 1e-3
+
+
+def pasos_estaticos(retardo_deg: float = RETARDO_QWP) -> tuple[Paso, ...]:
+    """Las cuatro medidas clasicas con una lamina de retardo delta.
+
+    El cuarto de onda va antes del analizador; en las tres primeras medidas no
+    participa (se retira del camino). La cuarta, con la lamina puesta y el eje
+    rapido a 0 grados, entrega I4 = (S0 + S2 cos d + S3 sin d) / 2.
+    """
+    c = round(float(np.cos(np.deg2rad(retardo_deg))), 4) + 0.0     # + 0.0 quita el -0.0
+    s = round(float(np.sin(np.deg2rad(retardo_deg))), 4) + 0.0
+    if c == 0.0 and s == 1.0:
+        i4 = "I4 = (S0 + S3)/2"
+    else:
+        i4 = f"I4 = (S0 {c:+.4f} S2 {s:+.4f} S3)/2"
+    return (Paso(1, "fuera", 0.0, "I1 = (S0 + S1)/2"),
+            Paso(2, "fuera", 45.0, "I2 = (S0 + S2)/2"),
+            Paso(3, "fuera", 90.0, "I3 = (S0 - S1)/2"),
+            Paso(4, "puesto, eje rapido a 0 deg", 45.0, i4))
+
+
+PASOS_ESTATICO = pasos_estaticos(RETARDO_QWP)
 
 
 def serie_compatible(foto: np.ndarray, previas: list[np.ndarray]) -> bool:
     """Las cuatro fotos de una serie se restan pixel a pixel: deben medir lo mismo."""
     return all(foto.shape == m.shape for m in previas)
+
+
+def amplificaciones_de_retardo(retardo_deg: float, metodo: str = "dinamico"
+                               ) -> tuple[float, float, float]:
+    """(S3, S1 y S2, S0): cuanto se multiplica el ruido blanco de las fotos frente a delta = 90.
+
+    Dinamico, con tomas a pasos iguales: cada armonico de la modulacion se estima con
+    ruido propio e independiente, y el factor sale de lo que lo escala:
+
+      S3     |sin d|, el armonico de 2 theta: factor 1 / |sin d|
+      S1, S2 el armonico de 4 theta lleva (1 - cos d)/2 contra 1/2 del cuarto de
+             onda: factor 1 / (1 - cos d)
+      S0     sale de la constante menos S1 (1 + cos d)/2, asi que arrastra el ruido
+             de S1: factor sqrt((1 + 2 k^2) / 3) con k = (1 + cos d) / (1 - cos d)
+
+    Estatico: S0, S1 y S2 salen de las medidas sin lamina y no cambian. S3 =
+    (2 I4 - (1 - c)(I1 + I3) - 2 c I2) / s, con c = cos d y s = sin d, arrastra el
+    ruido de las otras tres fotos: factor sqrt(1 - 2c/3 + c^2) / |s|. No es simetrico
+    respecto de 90: rinde peor por encima.
+
+    Infinito si el parametro no se ve.
+    """
+    d = np.deg2rad(retardo_deg)
+    seno, c = abs(float(np.sin(d))), float(np.cos(d))
+    inv = lambda x: 1.0 / x if x > 1e-12 else float("inf")      # noqa: E731
+    if metodo == "estatico":
+        a3 = float(np.sqrt(1.0 - 2.0 * c / 3.0 + c * c)) * inv(seno)
+        return a3, 1.0, 1.0
+    if 1.0 - c <= 1e-12:
+        return inv(seno), float("inf"), float("inf")
+    k = (1.0 + c) / (1.0 - c)
+    return inv(seno), inv(1.0 - c), float(np.sqrt((1.0 + 2.0 * k * k) / 3.0))
+
+
+def rangos_de_retardo(metodo: str = "dinamico") -> tuple[tuple[float, float], ...]:
+    """Intervalos de delta (grados, 0..360) donde el ruido no pasa de AMPLIFICACION_AVISO."""
+    a = AMPLIFICACION_AVISO
+    if metodo == "estatico":
+        # sqrt(1 - 2c/3 + c^2) / sqrt(1 - c^2) <= a  <=>  (1 + a^2) c^2 - 2c/3 + 1 - a^2 <= 0
+        disc = float(np.sqrt((1.0 / 3.0) ** 2 - (1.0 + a * a) * (1.0 - a * a)))
+        c_alto = ((1.0 / 3.0) + disc) / (1.0 + a * a)
+        c_bajo = ((1.0 / 3.0) - disc) / (1.0 + a * a)
+        lo = float(np.degrees(np.arccos(min(c_alto, 1.0))))
+        hi = float(np.degrees(np.arccos(max(c_bajo, -1.0))))
+        return ((lo, hi), (360.0 - hi, 360.0 - lo))
+    s = float(np.degrees(np.arcsin(1.0 / a)))                  # |sin d| >= 1/a
+    # S1 y S2: cos d <= 1 - 1/a. S0: k <= sqrt((3 a^2 - 1) / 2), y k = (1 + c) / (1 - c)
+    k = float(np.sqrt((3.0 * a * a - 1.0) / 2.0))
+    c = min(1.0 - 1.0 / a, (k - 1.0) / (k + 1.0))
+    c = float(np.degrees(np.arccos(c)))
+    return ((c, 180.0 - s), (180.0 + s, 360.0 - c))
+
+
+def problema_de_retardo(retardo_deg: float, metodo: str = "dinamico") -> str:
+    """Vacio si el retardo permite medir S0..S3; si no, por que no se puede invertir."""
+    if not np.isfinite(retardo_deg):
+        return "el retardo tiene que ser un numero"
+    if abs(float(np.sin(np.deg2rad(retardo_deg)))) < SENO_MIN:
+        modo = "onda completa" if np.cos(np.deg2rad(retardo_deg)) > 0 else "media onda"
+        return (f"un retardo de {retardo_deg:g} grados es de {modo}: la lamina no convierte "
+                "la luz circular en lineal y S3 no se puede medir")
+    return ""
+
+
+def aviso_de_retardo(retardo_deg: float, metodo: str = "dinamico") -> str:
+    """Vacio si el retardo rinde bien; si no, que parametro pierde y en que rango sirve.
+
+    Es un aviso y no un error: con la lamina conocida todavia se mide, pero el ruido
+    de la camara se multiplica por el factor que se informa.
+    """
+    if problema_de_retardo(retardo_deg, metodo):
+        return ""
+    a3, a12, a0 = amplificaciones_de_retardo(retardo_deg, metodo)
+    peor = max(a3, a12, a0)
+    tope = AMPLIFICACION_AVISO * (1.0 + 1e-9)      # sin(30) en coma flotante sale 0.5000000000000001
+    if peor <= tope:
+        return ""
+    partes = []
+    if a3 > tope:
+        partes.append(f"S3 con ruido x{a3:.1f}")
+    if max(a12, a0) > tope:
+        partes.append(f"S1 y S2 con ruido x{a12:.1f} y S0 con x{a0:.1f}")
+    rangos = " o ".join(f"{lo:.0f} a {hi:.0f}" for lo, hi in rangos_de_retardo(metodo))
+    grave = "¡retardo casi inservible! " if peor > AMPLIFICACION_GRAVE else "Retardo fuera de rango: "
+    return (f"{grave}con {retardo_deg:g} grados quedan {', '.join(partes)}. "
+            f"El metodo {metodo} rinde bien de {rangos} grados.")
 
 
 def intensidad_teorica(stokes, theta_deg: float, phi_deg: float) -> np.ndarray:
@@ -129,16 +275,34 @@ def aviso_de_offset(negro: int, dark) -> str:
     return ""
 
 
-def stokes_desde_intensidades(i1, i2, i3, i4) -> np.ndarray:
+def stokes_desde_intensidades(i1, i2, i3, i4, retardo_deg: float = RETARDO_QWP) -> np.ndarray:
     """Invierte las cuatro medidas clasicas a (S0, S1, S2, S3).
 
     Acepta escalares o imagenes completas; con imagenes devuelve un array
     (4, alto, ancho) y la cuenta sale por pixel, que es la imagen de
-    polarizacion.
+    polarizacion. La cuarta medida es I4 = (S0 + S2 cos d + S3 sin d) / 2, asi que
+    S3 = (2 I4 - S0 - S2 cos d) / sin d; con d = 90 es la forma de Goldstein
+    S3 = 2 I4 - S0. Con sin d = 0 no hay S3 y se levanta ValueError.
     """
+    problema = problema_de_retardo(retardo_deg, "estatico")
+    if problema:
+        raise ValueError(problema)
     i1, i2, i3, i4 = (np.asarray(v, dtype=np.float64) for v in (i1, i2, i3, i4))
+    d = np.deg2rad(retardo_deg)
     s0 = i1 + i3
-    return np.stack([s0, i1 - i3, 2.0 * i2 - s0, 2.0 * i4 - s0])
+    s2 = 2.0 * i2 - s0
+    return np.stack([s0, i1 - i3, s2, (2.0 * i4 - s0 - np.cos(d) * s2) / np.sin(d)])
+
+
+def cuarta_medida_sin_circular(i1, i2, i3, retardo_deg: float = RETARDO_QWP) -> np.ndarray:
+    """La I4 que daria un haz sin S3, para mostrar la parte lineal con tres medidas.
+
+    Con S3 = 0 la cuarta medida es (S0 + S2 cos d) / 2: con d = 90 es (I1 + I3) / 2,
+    pero con otro retardo todavia lleva S2.
+    """
+    i1, i2, i3 = (np.asarray(v, dtype=np.float64) for v in (i1, i2, i3))
+    s0 = i1 + i3
+    return 0.5 * (s0 + np.cos(np.deg2rad(retardo_deg)) * (2.0 * i2 - s0))
 
 
 # --- metodo dinamico: cuarto de onda rotante y polarizador lineal fijo ---------
@@ -147,12 +311,14 @@ def stokes_desde_intensidades(i1, i2, i3, i4) -> np.ndarray:
 # eje rapido a theta y retardo de 90 grados:
 #     I(theta) = 1/2 [A - B sin 2theta + C cos 4theta + D sin 4theta]
 #     S0 = A - C,  S1 = 2C,  S2 = 2D,  S3 = B
+# Con retardo d cualquiera, de la fila de Mueller (ver el docstring del modulo):
+#     A = S0 + S1 (1 + cos d)/2     B = S3 sin d
+#     C = S1 (1 - cos d)/2          D = S2 (1 - cos d)/2
 # En vez de las sumas de Fourier se resuelve por minimos cuadrados con la fila de
-# Mueller de cada toma: con pasos iguales da lo mismo que las sumas, y ademas
-# admite una lamina que no retarda exactamente 90 grados y series incompletas.
+# Mueller de cada toma: con pasos iguales y d = 90 da lo mismo que las sumas, y
+# ademas admite cualquier retardo conocido y series incompletas.
 
 RECORRIDOS = (360.0, 180.0)     # grados que gira la lamina en toda la serie
-RETARDO_QWP = 90.0
 COND_MAX = 1e6                  # por encima, las tomas no separan los cuatro Stokes
 
 
@@ -215,6 +381,9 @@ def problema_de_tomas(angulos_deg, retardo_deg: float = RETARDO_QWP) -> str:
     Con pasos iguales sobre 360 grados el termino en 4 theta da cuatro vueltas: con
     8 tomas de 45 grados sin 4theta es 0 en todas y S2 no se puede medir.
     """
+    problema = problema_de_retardo(retardo_deg, "dinamico")
+    if problema:
+        return problema
     w = matriz_dinamica(angulos_deg, retardo_deg)
     if len(w) < 4:
         return f"con {len(w)} tomas no alcanza: hacen falta al menos 4"
@@ -480,8 +649,9 @@ PASOS_CALIBRACION = (
     ("Calcular",
      "Con estados suficientes, 'Calcular calibracion' ajusta la matriz del instrumento. "
      "Compara el error en la esfera de Poincare sin y con calibracion, y la validacion "
-     "cruzada (cada estado medido con una calibracion que no lo uso). En el dinamico "
-     "tambien se estima el retardo real de la lamina y los desfases de los ejes."),
+     "cruzada (cada estado medido con una calibracion que no lo uso). Tambien estima el "
+     "retardo real de la lamina (en el dinamico, ademas los desfases de los ejes) y avisa "
+     "si cae donde el metodo no sirve: cerca de 0, 180 o 360 grados se pierde S3."),
     ("Validar y usar",
      "La calibracion queda guardada y se ofrece en las medidas con el mismo metodo y los "
      "mismos angulos (casilla 'Usar calibracion'). Mide un estado que no hayas usado y "
@@ -495,13 +665,36 @@ def ruta_calibracion() -> Path:
     return Path(os.environ.get("APPDATA") or Path.home()) / "camara_jafert" / ARCHIVO_CALIBRACION
 
 
+def matriz_estatica(retardo_deg: float = RETARDO_QWP) -> np.ndarray:
+    """La W ideal del metodo estatico: de intensidad_teorica en los pasos de pasos_estaticos."""
+    c, s = np.cos(np.deg2rad(retardo_deg)), np.sin(np.deg2rad(retardo_deg))
+    return 0.5 * np.array([[1, 1, 0, 0], [1, 0, 1, 0], [1, -1, 0, 0], [1, 0, c, s]],
+                          dtype=np.float64)
+
+
 def matriz_nominal(metodo: str, angulos_deg=None, retardo_deg: float = RETARDO_QWP) -> np.ndarray:
     """La W ideal de cada metodo: una fila por foto, de S a intensidad."""
     if metodo == "estatico":
-        # De intensidad_teorica en los cuatro pasos de PASOS_ESTATICO.
-        return 0.5 * np.array([[1, 1, 0, 0], [1, 0, 1, 0], [1, -1, 0, 0], [1, 0, 0, 1]],
-                              dtype=np.float64)
+        return matriz_estatica(retardo_deg)
     return matriz_dinamica(angulos_deg, retardo_deg)
+
+
+def retardo_de_estatico(w) -> dict[str, float]:
+    """El retardo que mejor explica una W del metodo estatico (4 x 4).
+
+    La cuarta fila de la W ideal es g/2 [1, 0, cos d, sin d]: en las columnas de S2 y
+    S3 lleva (cos d, sin d) multiplicadas por la misma ganancia g, que no hace falta
+    conocer porque d = atan2(W[3,3], W[3,2]). Un d negativo quiere decir que el eje
+    marcado como rapido es el lento. Devuelve el retardo en (-180, 180], la ganancia g
+    y la fraccion de W que el modelo de elementos ideales no explica.
+    """
+    w = np.asarray(w, dtype=np.float64)
+    d = float(np.degrees(np.arctan2(w[3, 3], w[3, 2])))
+    m = matriz_estatica(d)
+    g = float(np.sum(w * m) / np.sum(m * m))
+    resto = w - g * m
+    return {"retardo": d, "ganancia": g,
+            "residuo_modelo": float(np.linalg.norm(resto) / max(np.linalg.norm(w), 1e-300))}
 
 
 def stokes_de_lectura(azimut_deg: float, elipticidad_deg: float, dop: float = 1.0,
@@ -710,6 +903,8 @@ def crear_calibracion(metodo: str, angulos_deg, retardo_deg: float, intensidades
            "nombres": list(nombres), "lamina": None}
     if metodo == "dinamico":
         cal["lamina"] = parametros_de_lamina(w, angulos_deg)
+    else:
+        cal["lamina"] = retardo_de_estatico(w)
     return cal
 
 
@@ -754,6 +949,19 @@ def describir_calibracion(cal: dict | None) -> str:
     return texto
 
 
+def eje_lento(lam: dict, retardo_nominal: float) -> bool:
+    """True si la lamina resulto tener el eje rapido donde se esperaba el lento.
+
+    Un nominal mayor que 180 (o negativo) ya declara el eje cambiado: delta y
+    360 - delta son la misma lamina con los ejes intercambiados, asi que se
+    compara contra el signo de sin(delta) declarado, no contra el cero.
+    """
+    esperado_lento = np.sin(np.deg2rad(retardo_nominal)) < 0
+    if "desfase_lamina" in lam:         # dinamico: el retardo sale en 0..180 y el eje en +-90
+        return (abs(lam["desfase_lamina"]) > 45) != bool(esperado_lento)
+    return (np.sin(np.deg2rad(lam["retardo"])) < 0) != bool(esperado_lento)
+
+
 def texto_informe(cal: dict, informe: list[dict]) -> str:
     """El informe de calibracion como texto: se muestra y se exporta igual."""
     w = np.asarray(cal["matriz"], dtype=np.float64)
@@ -770,16 +978,21 @@ def texto_informe(cal: dict, informe: list[dict]) -> str:
     if lam:
         lineas += ["", "Lamina y polarizador (modelo de elementos ideales ajustado a W):",
                    f"  retardo real de la lamina   {lam['retardo']:7.2f} grados  "
-                   f"(nominal {cal['retardo_nominal']:g})",
-                   f"  desfase del eje rapido      {lam['desfase_lamina']:+7.2f} grados  "
-                   "(angulo real = leido + desfase)",
-                   f"  angulo real del polarizador {lam['desfase_polarizador']:+7.2f} grados",
-                   f"  el modelo deja un residuo de {lam['residuo_modelo'] * 100:.1f} % de W"]
-        if abs(lam["desfase_lamina"]) > 45:
+                   f"(nominal {cal['retardo_nominal']:g})"]
+        if "desfase_lamina" in lam:
+            lineas += [f"  desfase del eje rapido      {lam['desfase_lamina']:+7.2f} grados  "
+                       "(angulo real = leido + desfase)",
+                       f"  angulo real del polarizador {lam['desfase_polarizador']:+7.2f} grados"]
+        lineas.append(f"  el modelo deja un residuo de {lam['residuo_modelo'] * 100:.1f} % de W")
+        if eje_lento(lam, cal["retardo_nominal"]):
             lineas.append("  ¡el eje marcado como rapido parece ser el lento!")
         if lam["residuo_modelo"] > UMBRAL_RESIDUO:
             lineas.append("  el modelo ideal no explica bien W (elementos imperfectos o algo se "
                           "movio); la W medida corrige igual")
+        zona = problema_de_retardo(lam["retardo"], cal["metodo"]) or aviso_de_retardo(
+            lam["retardo"], cal["metodo"])
+        if zona:
+            lineas.append(f"  AVISO sobre el retardo real: {zona}")
     lineas += ["", "Error en la esfera de Poincare (grados), estados en ejes de la camara:",
                f"{'estado':10s}{'referencia az/elip/DOP':>26s}{'sin calibrar':>26s}{'err':>7s}"
                f"{'calibrado':>26s}{'err':>7s}{'cruzada':>9s}"]
@@ -988,6 +1201,7 @@ class PolarimetroGUI:
         # Cancelar antes de destruir: si queda un after pendiente, se despierta
         # apuntando a widgets muertos y tira "bad window path name".
         self._parar_tick()
+        self._config_estatica = False       # solo la pantalla del estatico lo vuelve a poner
         for w in self.contenedor.winfo_children():
             w.destroy()
 
@@ -1036,8 +1250,97 @@ class PolarimetroGUI:
                   foreground=CYBER["ok"] if self.calibracion else CYBER["tenue"],
                   font=("Consolas", 8)).pack(pady=(14, 0))
 
+    def _leer_retardo(self) -> tuple[float, str]:
+        """(retardo, problema): el campo de retardo tal como lo escribio el usuario."""
+        try:
+            retardo = float(self.var_retardo.get().replace(",", "."))
+        except ValueError:
+            return RETARDO_QWP, "escribi el retardo de la lamina como un numero"
+        return retardo, problema_de_retardo(retardo, self.metodo_del_retardo())
+
+    def metodo_del_retardo(self) -> str:
+        """El metodo al que se le revisa el retardo: el de la pantalla de configuracion."""
+        return "estatico" if getattr(self, "_config_estatica", False) or \
+            self._calibrando_estatico() else "dinamico"
+
+    def _texto_retardo(self, retardo: float, problema: str) -> tuple[str, bool]:
+        """(texto, hay_alerta) para la linea de retardo de las pantallas de configuracion."""
+        if problema:
+            return problema, True
+        aviso = aviso_de_retardo(retardo, self.metodo_del_retardo())
+        if aviso:
+            return aviso, True
+        rangos = " o ".join(f"{a:.0f} a {b:.0f}"
+                            for a, b in rangos_de_retardo(self.metodo_del_retardo()))
+        return f"retardo {retardo:g} grados: sin avisos (el metodo rinde bien de {rangos} grados)", False
+
+    def _confirmar_retardo(self, retardo: float) -> bool:
+        """Avisa con una ventana si el retardo es malo; True si el usuario sigue igual."""
+        from tkinter import messagebox
+        aviso = aviso_de_retardo(retardo, self.metodo_del_retardo())
+        return not aviso or messagebox.askyesno(
+            "Retardo fuera del rango recomendado",
+            aviso + "\n\n¿Continuar de todos modos?", icon="warning")
+
     def _metodo_estatico(self) -> None:
-        self.metodo, self.pasos, self.angulos = "estatico", PASOS_ESTATICO, None
+        self._pantalla_config_estatico()
+
+    def _pantalla_config_estatico(self) -> None:
+        """El retardo de la lamina del metodo estatico (90 = cuarto de onda exacto)."""
+        tk, ttk = self.tk, self.ttk
+        self.detener()
+        self._limpiar()
+        self.var_metodo_cal = None
+        self._config_estatica = True
+        caja = ttk.Frame(self.contenedor, padding=30)
+        caja.place(relx=0.5, rely=0.5, anchor="center")
+        ttk.Label(caja, text="METODO ESTATICO", font=("Consolas", 16, "bold"),
+                  foreground=CYBER["neon"]).grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(caja, text="cuatro medidas: tres sin lamina y una con la lamina puesta\n"
+                             "orden del haz: luz -> cuarto de onda -> analizador -> camara",
+                  foreground=CYBER["tenue"], font=("Consolas", 9), justify="left"
+                  ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 16))
+        self.var_retardo = tk.StringVar(value=f"{RETARDO_QWP:g}")
+        ttk.Label(caja, text="Retardo de la lamina (grados)").grid(row=2, column=0, sticky="w",
+                                                                  pady=3)
+        ttk.Entry(caja, width=10, textvariable=self.var_retardo).grid(
+            row=2, column=1, sticky="w", padx=(12, 0), pady=3)
+        ttk.Label(caja, text="90 = cuarto de onda exacto. Otro valor sirve si lo conoces: S3 sale "
+                             "de\nS3 = (2 I4 - S0 - S2 cos d) / sin d. No sirve con d = 0, 180 o 360.",
+                  foreground=CYBER["tenue"], font=("Consolas", 8), justify="left"
+                  ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        self.lbl_config = ttk.Label(caja, text="", font=("Consolas", 9), justify="left",
+                                    wraplength=440)
+        self.lbl_config.grid(row=4, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        lienzo = tk.Canvas(caja, width=660, height=210, background=CYBER["hundido"],
+                           highlightthickness=1, highlightbackground=CYBER["borde"])
+        lienzo.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        lienzo.bind("<Configure>", lambda _e: dibujar_esquema(lienzo, "estatico"))
+        fila = ttk.Frame(caja)
+        fila.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+        ttk.Button(fila, text="< volver", command=self._pantalla_metodos).pack(side="left")
+        self.btn_comenzar = ttk.Button(fila, text="Comenzar las 4 medidas", style="Neon.TButton",
+                                       command=self._comenzar_estatico)
+        self.btn_comenzar.pack(side="right")
+        self.var_retardo.trace_add("write", lambda *_a: self._revisar_retardo_estatico())
+        self._revisar_retardo_estatico()
+
+    def _revisar_retardo_estatico(self) -> None:
+        retardo, problema = self._leer_retardo()
+        if problema and "numero" in problema:
+            texto, alerta = problema, True
+        else:
+            texto, alerta = self._texto_retardo(retardo, problema)
+        self.lbl_config.config(text=texto, foreground=CYBER["alerta" if alerta else "texto"])
+        self.btn_comenzar.config(state="disabled" if problema else "normal")
+
+    def _comenzar_estatico(self) -> None:
+        retardo, problema = self._leer_retardo()
+        if problema or not self._confirmar_retardo(retardo):
+            return
+        self._config_estatica = False
+        self.metodo, self.angulos, self.retardo = "estatico", None, retardo
+        self.pasos = pasos_estaticos(retardo)
         self._pantalla_medida()
 
     # --- pantalla 2b: configuracion del metodo dinamico ---
@@ -1061,7 +1364,7 @@ class PolarimetroGUI:
                  ("Recorrido total (grados)",
                   ttk.Combobox(caja, width=8, state="readonly", textvariable=self.var_recorrido,
                                values=[f"{r:g}" for r in RECORRIDOS])),
-                 ("Retardo nominal de la lamina (grados)",
+                 ("Retardo de la lamina (grados, 90 = cuarto de onda)",
                   ttk.Entry(caja, width=10, textvariable=self.var_retardo)))
         for i, (texto, w) in enumerate(filas, start=fila):
             ttk.Label(caja, text=texto).grid(row=i, column=0, sticky="w", pady=3)
@@ -1070,9 +1373,12 @@ class PolarimetroGUI:
         self.lbl_config = ttk.Label(caja, text="", font=("Consolas", 9), justify="left",
                                     wraplength=440)
         self.lbl_config.grid(row=fila + 4, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.lbl_retardo = ttk.Label(caja, text="", font=("Consolas", 9), justify="left",
+                                     wraplength=440)
+        self.lbl_retardo.grid(row=fila + 5, column=0, columnspan=2, sticky="w", pady=(6, 0))
         for v in (self.var_tomas, self.var_inicio, self.var_recorrido, self.var_retardo):
             v.trace_add("write", lambda *_a: self._revisar_config())
-        return fila + 5
+        return fila + 6
 
     def _pantalla_config_dinamico(self) -> None:
         """Cuantas tomas, desde que angulo y cuanto gira la lamina."""
@@ -1113,8 +1419,8 @@ class PolarimetroGUI:
             return np.array([]), RETARDO_QWP, "escribi numeros en todos los campos"
         if not 4 <= n <= 360:
             return np.array([]), retardo, "el numero de tomas va de 4 a 360"
-        if not 0 < retardo < 180:
-            return np.array([]), retardo, "el retardo tiene que estar entre 0 y 180 grados"
+        if problema_de_retardo(retardo, "dinamico"):
+            return np.array([]), retardo, problema_de_retardo(retardo, "dinamico")
         angulos = angulos_dinamicos(n, inicio, recorrido)
         problema = problema_de_tomas(angulos, retardo)
         if problema:
@@ -1128,15 +1434,23 @@ class PolarimetroGUI:
 
     def _revisar_config(self) -> None:
         if self._calibrando_estatico():
-            for w in self._widgets_dinamicos:
+            # Solo el retardo nominal cuenta en el estatico (para la comparacion sin calibrar).
+            for w in self._widgets_dinamicos[:3]:
                 w.state(["disabled"])
+            self._widgets_dinamicos[3].state(["!disabled"])
+            retardo, problema = self._leer_retardo()
+            texto, alerta = self._texto_retardo(retardo, problema)
             self.lbl_config.config(text="4 medidas por estado de referencia, las del metodo "
                                         "estatico", foreground=CYBER["texto"])
-            self.btn_comenzar.config(state="normal")
+            self.lbl_retardo.config(text=texto, foreground=CYBER["alerta" if alerta else "tenue"])
+            self.btn_comenzar.config(state="disabled" if problema else "normal")
             return
         for w in self._widgets_dinamicos:
             w.state(["!disabled"])
-        angulos, _retardo, problema = self._leer_config()
+        angulos, retardo, problema = self._leer_config()
+        _txt, alerta = self._texto_retardo(retardo, problema_de_retardo(retardo, "dinamico"))
+        self.lbl_retardo.config(
+            text=_txt, foreground=CYBER["alerta" if alerta else "tenue"])
         if problema:
             self.lbl_config.config(text=problema, foreground=CYBER["alerta"])
             self.btn_comenzar.config(state="disabled")
@@ -1154,7 +1468,7 @@ class PolarimetroGUI:
 
     def _comenzar_dinamico(self) -> None:
         angulos, retardo, problema = self._leer_config()
-        if problema:
+        if problema or not self._confirmar_retardo(retardo):
             return
         self.metodo, self.angulos, self.retardo = "dinamico", angulos, retardo
         self.pasos = pasos_dinamicos(angulos)
@@ -1260,11 +1574,14 @@ class PolarimetroGUI:
             messagebox.showerror("Desfase", "El desfase de azimut tiene que ser un numero.")
             return
         if self._calibrando_estatico():
-            self.metodo, self.pasos, self.angulos = "estatico", PASOS_ESTATICO, None
-            self.retardo = RETARDO_QWP
+            retardo, problema = self._leer_retardo()
+            if problema or not self._confirmar_retardo(retardo):
+                return
+            self.metodo, self.pasos, self.angulos = "estatico", pasos_estaticos(retardo), None
+            self.retardo = retardo
         else:
             angulos, retardo, problema = self._leer_config()
-            if problema:
+            if problema or not self._confirmar_retardo(retardo):
                 return
             self.metodo, self.angulos, self.retardo = "dinamico", angulos, retardo
             self.pasos = pasos_dinamicos(angulos)
@@ -1294,6 +1611,8 @@ class PolarimetroGUI:
                    command=self._pantalla_metodos).pack(fill="x")
         titulo = (f"METODO DINAMICO  {len(self.pasos)} tomas"
                   if self.metodo == "dinamico" else "METODO ESTATICO  4 medidas")
+        if abs(self.retardo - RETARDO_QWP) > 1e-9:
+            titulo += f"\nlamina de {self.retardo:g} grados"
         ttk.Label(izq, text=("CALIBRACION - " if self.calibrando else "") + titulo,
                   font=("Consolas", 9, "bold"), foreground=CYBER["neon2"]
                   ).pack(anchor="w", pady=(6, 0))
@@ -1659,13 +1978,14 @@ class PolarimetroGUI:
             return
         i1, i2, i3 = (self.medidas[n] for n in (1, 2, 3))
         completa = 4 in self.medidas
-        i4 = self.medidas[4] if completa else 0.5 * (i1 + i3)   # S3 = 0
+        i4 = (self.medidas[4] if completa
+              else cuarta_medida_sin_circular(i1, i2, i3, self.retardo))   # S3 = 0
         if completa and self._cal_activa():
             stokes, _res = stokes_con_matriz([i1, i2, i3, i4], self.calibracion["matriz"])
             self.params = parametros(stokes)
             self._mostrar_resumen("completa, calibrada")
             return
-        self.params = parametros(stokes_desde_intensidades(i1, i2, i3, i4))
+        self.params = parametros(stokes_desde_intensidades(i1, i2, i3, i4, self.retardo))
         self._mostrar_resumen("completa: S0..S3 con circular" if completa
                               else "parcial: falta la medida 4, S3 = 0")
 
@@ -1719,6 +2039,9 @@ class PolarimetroGUI:
         # corresponden al mismo estado. Tipicamente porque la luz cambio entre
         # tomas, algo se movio, o hubo pixeles saturados.
         dop_max = float(np.nanmax(p["DOP"][val])) if hay else 0.0
+        retardo_malo = aviso_de_retardo(self.retardo, self.metodo)
+        if retardo_malo:
+            aviso += "\n" + retardo_malo
         if dop_max > 1.05:
             aviso += ("\n¡DOP max %.2f > 1! imposible: luz variable, algo se movio "
                       "o saturacion" % dop_max)
@@ -2149,9 +2472,9 @@ class PolarimetroGUI:
         if not carpeta:
             return
         try:
-            extra = ({"angulo_qwp_deg": self.angulos,
-                      "retardo_deg": np.float64(self.retardo)}
-                     if self.metodo == "dinamico" else {})
+            extra = {"retardo_deg": np.float64(self.retardo)}
+            if self.metodo == "dinamico":
+                extra["angulo_qwp_deg"] = self.angulos
             if self._cal_activa():
                 # Queda dicho con que W salieron los Stokes.
                 extra["matriz_calibracion"] = np.asarray(self.calibracion["matriz"])
@@ -2246,10 +2569,10 @@ def test_un_offset_sin_restar_infla_s0_y_baja_el_dop():
     assert aviso_de_offset(30, np.zeros(1)) == "" and aviso_de_offset(0, None) == ""
 
 
-def _medir(stokes):
+def _medir(stokes, retardo=90.0):
     """Simula las cuatro medidas del metodo estatico sobre un estado conocido."""
-    return [intensidad_teorica(stokes, p.analizador, 0.0 if p.qwp == "fuera" else 90.0)
-            for p in PASOS_ESTATICO]
+    return [intensidad_teorica(stokes, p.analizador, 0.0 if p.qwp == "fuera" else retardo)
+            for p in pasos_estaticos(retardo)]
 
 
 def test_la_inversion_recupera_cada_estado_de_referencia():
@@ -2723,6 +3046,238 @@ def test_el_estatico_tambien_se_calibra():
     nuevo = stokes_de_lectura(10, 25)
     assert error_en_esfera(stokes_desde_intensidades(*(w_real @ nuevo)), nuevo) > 1
     assert error_en_esfera(stokes_con_matriz(w_real @ nuevo, w)[0], nuevo) < 1e-6
+
+
+# --- retardo arbitrario --------------------------------------------------------
+
+RETARDOS_DE_PRUEBA = (20.0, 37.0, 60.0, 85.0, 90.0, 100.0, 120.0, 150.0, 200.0, 270.0, -45.0, 450.0)
+
+
+def test_el_estatico_recupera_cada_estado_con_cualquier_retardo():
+    # La cuarta medida se simula con intensidad_teorica (Goldstein 6-6), no con la
+    # formula que se invierte.
+    for d in RETARDOS_DE_PRUEBA:
+        for nombre, s in ESTADOS.items():
+            recuperado = stokes_desde_intensidades(*_medir(s, d), retardo_deg=d)
+            assert np.allclose(recuperado, s, atol=1e-9), (d, nombre)
+
+
+def test_el_estatico_con_90_grados_es_la_forma_de_goldstein():
+    i = _medir(ESTADOS["circular derecha"])
+    assert np.allclose(stokes_desde_intensidades(*i), stokes_desde_intensidades(*i, retardo_deg=90.0))
+    s = stokes_desde_intensidades(*i)
+    assert s[3] == _aprox(2 * i[3] - (i[0] + i[2]), 1e-12)
+
+
+def test_ignorar_el_retardo_sesga_s3_en_s2_cos_d_sobre_sen_d():
+    # Una lamina de 80 grados leida como cuarto de onda: la luz lineal a +45 muestra
+    # una S3 falsa, y la correccion la devuelve a cero.
+    d = 80.0
+    s = np.array(ESTADOS["lineal +45"], dtype=float)
+    i = _medir(s, d)
+    ingenuo = stokes_desde_intensidades(*i)
+    assert abs(ingenuo[3]) > 0.1 and ingenuo[3] == _aprox(np.cos(np.deg2rad(d)), 1e-9)
+    assert stokes_desde_intensidades(*i, retardo_deg=d)[3] == _aprox(0.0, 1e-12)
+
+
+def test_el_estatico_se_rechaza_con_media_onda_y_onda_completa():
+    import pytest
+    i = _medir(ESTADOS["lineal horizontal"])
+    for d in (0.0, 180.0, 360.0, -180.0):
+        with pytest.raises(ValueError, match="S3"):
+            stokes_desde_intensidades(*i, retardo_deg=d)
+
+
+def test_con_tres_medidas_la_parte_lineal_no_inventa_circular_con_otro_retardo():
+    for d in (60.0, 90.0, 130.0):
+        for nombre in ("lineal +45", "lineal horizontal", "lineal vertical"):
+            s = ESTADOS[nombre]
+            i1, i2, i3, _i4 = _medir(s, d)
+            i4 = cuarta_medida_sin_circular(i1, i2, i3, d)
+            assert stokes_desde_intensidades(i1, i2, i3, i4, d)[3] == _aprox(0.0, 1e-12), (d, nombre)
+
+
+def test_los_pasos_estaticos_dicen_la_formula_del_retardo():
+    assert pasos_estaticos(90.0)[3].formula == "I4 = (S0 + S3)/2" == PASOS_ESTATICO[3].formula
+    f = pasos_estaticos(60.0)[3].formula
+    assert "0.5000 S2" in f and "0.8660 S3" in f
+    assert [p.analizador for p in pasos_estaticos(60.0)] == [0.0, 45.0, 90.0, 45.0]
+
+
+def test_el_dinamico_recupera_cada_estado_con_cualquier_retardo():
+    # Las tomas salen del producto de Mueller polarizador x retardador, no de la formula.
+    for d in RETARDOS_DE_PRUEBA:
+        if problema_de_retardo(d, "dinamico"):
+            continue
+        for n in (9, 16):
+            ang = angulos_dinamicos(n)
+            for nombre, s in ESTADOS.items():
+                stokes, res = stokes_dinamico(_tomas(s, ang, d), ang, d)
+                assert np.allclose(stokes, s, atol=1e-9), (d, n, nombre)
+                assert float(res) < 1e-9
+
+
+def test_el_retardo_solo_cuenta_modulo_360():
+    ang = angulos_dinamicos(9)
+    assert np.allclose(matriz_dinamica(ang, 70.0), matriz_dinamica(ang, 430.0))
+    assert np.allclose(matriz_estatica(70.0), matriz_estatica(-290.0))
+    s = ESTADOS["circular derecha"]
+    # delta y 360 - delta difieren solo en el signo de S3: eje rapido contra lento.
+    a = stokes_dinamico(_tomas(s, ang, 250.0), ang, 250.0)[0]
+    b = stokes_dinamico(_tomas(s, ang, 250.0), ang, 110.0)[0]
+    assert np.allclose(a, s) and b[3] < 0
+
+
+def test_el_dinamico_rechaza_el_retardo_que_no_se_puede_invertir():
+    import pytest
+    ang = angulos_dinamicos(16)
+    for d in (0.0, 180.0, 360.0):
+        assert "S3" in problema_de_tomas(ang, d)
+        with pytest.raises(ValueError, match="S3"):
+            stokes_dinamico(np.ones(16), ang, d)
+    assert problema_de_tomas(ang, 85.0) == ""
+
+
+def test_las_amplificaciones_del_ruido_son_las_que_dicen_las_formulas():
+    # Se mide en la matriz: la norma de cada fila de la pseudoinversa es cuanto ruido
+    # blanco de las tomas llega a cada Stokes.
+    ang = angulos_dinamicos(16)
+    base = np.linalg.norm(np.linalg.pinv(matriz_dinamica(ang, 90.0)), axis=1)
+    for d in (30.0, 45.0, 60.0, 75.0, 120.0, 150.0, 200.0, 250.0):
+        medido = np.linalg.norm(np.linalg.pinv(matriz_dinamica(ang, d)), axis=1) / base
+        a3, a12, a0 = amplificaciones_de_retardo(d)
+        assert medido[3] == _aprox(a3, 1e-9), d
+        assert medido[1] == _aprox(a12, 1e-9) and medido[2] == _aprox(a12, 1e-9), d
+        assert medido[0] == _aprox(a0, 1e-9), d
+    assert np.allclose(amplificaciones_de_retardo(90.0), (1.0, 1.0, 1.0), atol=1e-12)
+    assert amplificaciones_de_retardo(180.0)[0] == float("inf")
+    assert amplificaciones_de_retardo(0.0) == (float("inf"), float("inf"), float("inf"))
+
+
+def test_la_amplificacion_de_s3_en_el_estatico_incluye_el_ruido_de_las_otras_fotos():
+    base = np.linalg.norm(np.linalg.pinv(matriz_estatica(90.0)), axis=1)
+    for d in (30.0, 45.0, 60.0, 120.0, 135.0, 150.0, 200.0, 300.0):
+        medido = np.linalg.norm(np.linalg.pinv(matriz_estatica(d)), axis=1) / base
+        a3, a12, a0 = amplificaciones_de_retardo(d, "estatico")
+        assert medido[3] == _aprox(a3, 1e-9), d
+        assert np.allclose(medido[:3], 1.0, atol=1e-12) and a12 == a0 == 1.0, d
+
+
+def test_los_rangos_de_retardo_son_exactamente_donde_no_hay_aviso():
+    for metodo, esperado in (("estatico", ((32.42, 135.30), (224.70, 327.58))),
+                             ("dinamico", ((66.29, 150), (210, 293.71)))):
+        rangos = rangos_de_retardo(metodo)
+        assert np.allclose(rangos, esperado, atol=0.01), metodo
+        for d in np.arange(0.5, 360.0, 1.0):
+            dentro = any(lo - 1e-9 <= d <= hi + 1e-9 for lo, hi in rangos)
+            assert (aviso_de_retardo(d, metodo) == "") == dentro, (metodo, d)
+
+
+def test_el_aviso_dice_que_se_pierde_y_donde_sirve():
+    assert aviso_de_retardo(90.0, "dinamico") == "" == aviso_de_retardo(90.0, "estatico")
+    a = aviso_de_retardo(45.0, "dinamico")
+    assert "S1 y S2" in a and "S0" in a and "66 a 150" in a and "S3" not in a
+    a = aviso_de_retardo(20.0, "estatico")
+    assert "S3" in a and "32 a 135" in a and "S1" not in a
+    assert "casi inservible" in aviso_de_retardo(5.0, "dinamico")
+    assert "casi inservible" in aviso_de_retardo(177.0, "estatico")
+    # El estatico no pierde nada a 45 grados por S1 y S2: solo S3, y todavia a 1.4.
+    assert aviso_de_retardo(45.0, "estatico") == ""
+    # Por encima de 90 el ruido de S3 crece mas rapido (arrastra el de las otras fotos).
+    assert aviso_de_retardo(140.0, "estatico") != "" and aviso_de_retardo(40.0, "estatico") == ""
+    # Los bordes exactos no avisan aunque sin(30) salga 0.5000000000000001 en coma flotante.
+    assert aviso_de_retardo(32.4214871761, "estatico") == ""
+    assert aviso_de_retardo(150.0, "dinamico") == "" and aviso_de_retardo(210.0, "dinamico") == ""
+    assert aviso_de_retardo(170.0, "dinamico") != ""
+
+
+def test_el_problema_de_retardo_es_solo_lo_que_no_se_puede_invertir():
+    for d in (0.0, 180.0, 360.0, -180.0, 720.0):
+        assert "S3" in problema_de_retardo(d), d
+    assert "onda completa" in problema_de_retardo(0.0)
+    assert "media onda" in problema_de_retardo(180.0)
+    for d in (1.0, 5.0, 45.0, 90.0, 179.0, 270.0):
+        assert problema_de_retardo(d) == "", d
+    assert problema_de_retardo(float("nan")) != ""
+    assert aviso_de_retardo(180.0) == ""         # ya lo dice problema_de_retardo
+
+
+def test_la_matriz_nominal_del_estatico_sigue_al_retardo():
+    for d in (50.0, 90.0, 140.0):
+        w = matriz_nominal("estatico", retardo_deg=d)
+        for nombre, s in ESTADOS.items():
+            assert np.allclose(w @ np.asarray(s, dtype=float), _medir(s, d)), (d, nombre)
+            assert np.allclose(np.linalg.pinv(w) @ np.array(_medir(s, d)), s), (d, nombre)
+
+
+def test_la_calibracion_estatica_estima_el_retardo_real_de_la_lamina():
+    for real in (70.0, 85.0, 90.0, 130.0, 200.0):
+        w_real = 30 * matriz_estatica(real)
+        w = ajustar_instrumento(_series(w_real, ESTADOS_CAL, np.ones(7)), ESTADOS_CAL)[0]
+        lam = retardo_de_estatico(w)
+        esperado = (real + 180.0) % 360.0 - 180.0         # en (-180, 180]
+        assert lam["retardo"] == _aprox(esperado, 1e-6), real
+        assert lam["residuo_modelo"] < 1e-9
+        cal = crear_calibracion("estatico", None, 90.0, _series(w_real, ESTADOS_CAL, np.ones(7)),
+                                ESTADOS_CAL)
+        assert cal["lamina"]["retardo"] == _aprox(esperado, 1e-6)
+
+
+def test_la_calibracion_corrige_el_estatico_aunque_el_retardo_nominal_este_mal():
+    real, nominal = 80.0, 90.0
+    w_real = 30 * matriz_estatica(real)
+    w = ajustar_instrumento(_series(w_real, ESTADOS_CAL, np.ones(7)), ESTADOS_CAL)[0]
+    nuevo = stokes_de_lectura(30, 20, 0.9)
+    i = w_real @ nuevo
+    assert error_en_esfera(stokes_desde_intensidades(*i, retardo_deg=nominal), nuevo) > 1.0
+    assert error_en_esfera(stokes_desde_intensidades(*i, retardo_deg=real), nuevo) < 1e-6
+    assert error_en_esfera(stokes_con_matriz(i, w)[0], nuevo) < 1e-6
+
+
+def test_la_calibracion_dinamica_acepta_retardos_mayores_a_180():
+    # delta > 180 equivale a 360 - delta con el eje marcado como lento (+-90).
+    ang = angulos_dinamicos(16)
+    for real in (110.0, 250.0, 300.0):
+        w = ajustar_instrumento(_series(_instrumento_real(ang, real, 2.0, 0.0), ESTADOS_CAL,
+                                        np.ones(7)), ESTADOS_CAL)[0]
+        lam = parametros_de_lamina(w, ang)
+        assert lam["retardo"] == _aprox(real if real <= 180 else 360.0 - real, 0.01)
+        assert lam["residuo_modelo"] < 1e-3
+        assert abs(lam["desfase_lamina"]) > 45 if real > 180 else abs(lam["desfase_lamina"]) < 5
+
+
+def test_el_informe_avisa_si_el_retardo_real_cae_donde_el_metodo_no_sirve():
+    ang = angulos_dinamicos(16)
+    i = _series(_instrumento_real(ang, 40.0, 0.0, 0.0), ESTADOS_CAL, np.ones(7))
+    cal = crear_calibracion("dinamico", ang, 90.0, i, ESTADOS_CAL)
+    assert "AVISO sobre el retardo real" in texto_informe(cal, [])
+    bueno = crear_calibracion("dinamico", ang, 90.0, _series(_instrumento_real(ang, 90.0, 0, 0),
+                                                              ESTADOS_CAL, np.ones(7)), ESTADOS_CAL)
+    assert "AVISO sobre el retardo real" not in texto_informe(bueno, [])
+
+
+def test_un_retardo_nominal_mayor_que_180_no_da_falso_aviso_de_eje_lento():
+    ang = angulos_dinamicos(16)
+    for nominal in (270.0, 250.0):
+        i = _series(_instrumento_real(ang, nominal, 0.0, 0.0), ESTADOS_CAL, np.ones(7))
+        cal = crear_calibracion("dinamico", ang, nominal, i, ESTADOS_CAL)
+        assert not eje_lento(cal["lamina"], nominal)
+        assert "parece ser el lento" not in texto_informe(cal, [])
+        # La misma lamina declarada como rapida (90) si es el eje lento: ahi si avisa.
+        assert eje_lento(cal["lamina"], 90.0)
+    w = 30 * matriz_estatica(270.0)
+    est = {"retardo": retardo_de_estatico(w)["retardo"]}
+    assert est["retardo"] == _aprox(-90.0, 1e-6)
+    assert not eje_lento(est, 270.0) and eje_lento(est, 90.0) and not eje_lento({"retardo": 80.0}, 90.0)
+
+
+def test_el_informe_de_la_calibracion_estatica_trae_el_retardo():
+    w_real = 30 * matriz_estatica(75.0)
+    i = _series(w_real, ESTADOS_CAL, np.ones(7))
+    cal = crear_calibracion("estatico", None, 75.0, i, ESTADOS_CAL, [n for n, _ in ESTADOS_SUGERIDOS])
+    texto = texto_informe(cal, informe_calibracion(i, ESTADOS_CAL, cal["matriz"],
+                                                   matriz_nominal("estatico", None, 75.0)))
+    assert "retardo real de la lamina" in texto and "75.00" in texto and "desfase" not in texto
 
 
 def test_la_intensidad_del_haz_promedia_solo_el_haz_y_avisa_saturacion():

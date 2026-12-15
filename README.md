@@ -223,6 +223,9 @@ cap. 6. Usa la misma capa de cámara que `camara.exe`.
   rompen la linealidad.
 - **Calibración** de la matriz del instrumento con un polarímetro de punto, con informe
   de errores y estimación del retardo real de la lámina.
+- **Retardo arbitrario**: los tres modos aceptan una lámina de cualquier retardo δ (no solo
+  90°) y avisan si ese δ pierde algún parámetro de Stokes o multiplica el ruido
+  ([sección 3.4](#34-lámina-de-retardo-arbitrario-no-solo-90)).
 - **Exportación** de las fotos y de los mapas de Stokes en `.npz` float64, más el falso
   color en PNG.
 
@@ -232,7 +235,9 @@ cap. 6. Usa la misma capa de cámara que `camara.exe`.
 
 Cuatro fotos con elementos fijos. Las tres primeras se toman sin lámina y con el analizador
 a 0°, 45° y 90°. La cuarta, con la lámina de cuarto de onda puesta (eje rápido a 0°) y el
-analizador a 45°. La inversión es exacta, sin ajuste.
+analizador a 45°. La inversión es exacta, sin ajuste. Antes de empezar, el programa pide el
+**retardo δ de la lámina** (90° si es un cuarto de onda exacto; si no, el que tenga a la
+longitud de onda de la fuente).
 
 **Esquema experimental**
 
@@ -243,15 +248,18 @@ analizador a 45°. La inversión es exacta, sin ajuste.
 | 1 | fuera | 0° | I₁ = (S₀ + S₁)/2 |
 | 2 | fuera | 45° | I₂ = (S₀ + S₂)/2 |
 | 3 | fuera | 90° | I₃ = (S₀ − S₁)/2 |
-| 4 | eje rápido a 0° | 45° | I₄ = (S₀ + S₃)/2 |
+| 4 | eje rápido a 0° | 45° | I₄ = (S₀ + S₂ cos δ + S₃ sin δ)/2 |
 
-El orden del haz es **luz → lámina → analizador → cámara**. Al revés, el analizador deja
-pasar luz ya lineal y S₃ no se puede medir.
+Con δ = 90° la cuarta medida es I₄ = (S₀ + S₃)/2. El orden del haz es
+**luz → lámina → analizador → cámara**. Al revés, el analizador deja pasar luz ya lineal y
+S₃ no se puede medir.
 
 **Uso**
 
-1. Elige **Método estático**. El visor arranca y el panel *Montaje para esta medida* dice
-   cómo colocar los elementos.
+1. Elige **Método estático**, escribe el retardo de la lámina y pulsa **Comenzar las 4
+   medidas**. El visor arranca y el panel *Montaje para esta medida* dice cómo colocar los
+   elementos. Si el retardo no sirve bien, la pantalla lo dice en rojo
+   ([3.4](#34-lámina-de-retardo-arbitrario-no-solo-90)).
 
    ![Guía de la medida 1 del método estático](docs/polarimetro_02_guia.png)
 
@@ -278,7 +286,11 @@ eliges cuántas tomas (N), el ángulo inicial y el recorrido (360° o 180°). El
 calcula el ángulo de cada toma, `θₖ = inicio + k·recorrido/N`, y vuelve a contar desde 0
 al pasar de 360°. Los Stokes salen por mínimos cuadrados sobre la modulación de Goldstein,
 
-`I(θ) = ½[A − B sin2θ + C cos4θ + D sin4θ]`, con S₀ = A − C, S₁ = 2C, S₂ = 2D, S₃ = B.
+`I(θ) = ½[A − B sin2θ + C cos4θ + D sin4θ]`, con S₀ = A − C, S₁ = 2C, S₂ = 2D, S₃ = B
+(con un cuarto de onda exacto). Con un retardo δ cualquiera los coeficientes cambian,
+`A = S₀ + S₁(1+cos δ)/2`, `B = S₃ sin δ`, `C = S₁(1−cos δ)/2`, `D = S₂(1−cos δ)/2`, y el
+programa usa la fila exacta de Mueller de cada toma
+([3.4](#34-lámina-de-retardo-arbitrario-no-solo-90)).
 
 **Esquema experimental**
 
@@ -289,7 +301,8 @@ al pasar de 360°. Los Stokes salen por mínimos cuadrados sobre la modulación 
 1. Elige **Método dinámico** y configura la serie. El programa lista los ángulos de la
    lámina y no deja empezar con un N que no separa los cuatro Stokes. Sobre 360°, N = 4,
    6 y 8 fallan, porque el término en 4θ se confunde con los otros. En ese caso sugiere el
-   N válido más cercano. Si la lámina no retarda 90° exactos, escribe su retardo.
+   N válido más cercano. Si la lámina no retarda 90° exactos, escribe su retardo: con
+   δ fuera del rango recomendado la pantalla avisa en rojo y, al empezar, pide confirmación.
 
    ![Configuración del método dinámico](docs/polarimetro_06_dinamico_config.png)
 
@@ -307,10 +320,53 @@ al pasar de 360°. Los Stokes salen por mínimos cuadrados sobre la modulación 
 > **Un retardo mal supuesto no deja residuo:** el ajuste cierra igual pero los Stokes
 > salen corridos. Por eso conviene calibrar, porque la calibración mide el retardo real.
 
+## 3.4 Lámina de retardo arbitrario (no solo 90°)
+
+Una lámina «de cuarto de onda» casi nunca retarda 90° exactos, y las acromáticas menos aún.
+No hace falta: **los dos métodos y la calibración funcionan con cualquier retardo δ, si
+lo conoces**. Escríbelo en la pantalla de configuración (en grados; solo cuenta δ módulo
+360°, así que 450° es 90° y −90° es 270°). La lámina del polarímetro es la que *analiza*,
+no la que genera estados: no necesita producir luz circular perfecta, solo convertir en
+lineal la componente circular que llega.
+
+**Qué se pierde al alejarse de 90°.** Cada parámetro de Stokes se mide con un coeficiente
+que depende de δ; el ruido de la cámara se multiplica por su inverso:
+
+| Parámetro | Coeficiente | Ruido frente a δ = 90° | Se pierde en |
+|---|---|---|---|
+| S₃ (dinámico) | sin δ | 1 / \|sin δ\| | δ = 0°, 180°, 360° |
+| S₃ (estático) | S₃ = (2I₄ − (1−cos δ)(I₁+I₃) − 2cos δ·I₂)/sin δ, arrastra el ruido de las otras fotos | √(1 − ⅔cos δ + cos²δ) / \|sin δ\| | δ = 0°, 180°, 360° |
+| S₁ y S₂ (dinámico) | (1 − cos δ)/2 | 1 / (1 − cos δ) | δ = 0°, 360° |
+| S₀ (dinámico) | S₀ = A − C(1+cos δ)/(1−cos δ) | √[(1 + 2k²)/3], k = (1+cos δ)/(1−cos δ) | δ = 0°, 360° |
+
+Y las zonas útiles, con la regla «el ruido como mucho se duplica»:
+
+| Método | Rinde bien | Qué pasa fuera |
+|---|---|---|
+| Estático | δ de 32° a 135° (y 225° a 328°); peor por encima de 90° que por debajo | S₃ ruidoso; S₀, S₁ y S₂ no dependen de δ |
+| Dinámico | δ de 66° a 150° (y 210° a 294°) | por debajo de 66°, S0, S1 y S2 ruidosos; por encima de 150°, S3 |
+
+- **δ = 180° (media onda)**: S₀, S₁ y S₂ se miden, pero **S₃ no**. El programa lo rechaza.
+- **δ = 0° o 360° (sin retardo)**: no hay S₃ y el dinámico tampoco separa S₁ de S₀. Se rechaza.
+- **Entre medias** (por ejemplo δ = 45° en el dinámico, o 20° en el estático): el programa
+  **avisa en rojo** qué parámetros pierden y cuánto, y al comenzar pide confirmar. Se puede
+  medir, pero con más ruido: si dejas δ = 20° en el estático, S₃ tiene 3 veces el ruido.
+  Cerca de 0° o 180° (ruido ×10 o más) el aviso dice «casi inservible».
+- **δ y 360° − δ** (por ejemplo 100° y 260°) se distinguen solo por el signo de S₃: es el
+  eje rápido contra el lento. Si inviertes el eje, S₃ sale con el signo cambiado.
+
+**La calibración absorbe el retardo real.** Como W se mide con estados conocidos, no
+depende del δ nominal que escribas. El informe estima el δ real (en el estático, de la
+cuarta fila de W; en el dinámico, ajustando el modelo ideal) y **avisa si cae en una zona
+donde el método rinde mal**. Un δ real mayor que 180° aparece como 360° − δ con el eje
+marcado como lento. Con la calibración no hace falta conocer δ de antemano, pero sí que
+no esté cerca de 0°, 180° o 360°: ahí W pierde una columna y ninguna calibración la
+recupera.
+
 ## 3.3 Calibración con polarímetro de referencia
 
-Los dos métodos suponen elementos ideales: una lámina de exactamente 90°, ejes en su cero
-y polarizadores perfectos. La calibración mide cómo responde de verdad el polarímetro de
+Los dos métodos suponen elementos ideales: una lámina con el retardo que escribes (90° si
+es un cuarto de onda exacto), ejes en su cero y polarizadores perfectos. La calibración mide cómo responde de verdad el polarímetro de
 imagen. Cada foto de una serie es una combinación lineal de los Stokes del haz, `I = W·S`.
 Se envían estados de polarización conocidos, que mide un **polarímetro de punto de
 referencia**, y se ajusta la **matriz del instrumento W** a lo que ve la cámara. W absorbe
@@ -372,8 +428,9 @@ alcanzan. Con el 7.º estado (elíptico) se agrega una **validación cruzada**.
 
 3. **Calcular calibración.** El informe muestra, por estado, la lectura de referencia y lo
    que mide la cámara sin calibrar y calibrada, con el **error en la esfera de Poincaré**.
-   También trae la validación cruzada y, en el dinámico, el **retardo real de la lámina y
-   los desfases** del eje rápido y del polarizador. Si el desfase de la lámina sale cerca
+   También trae la validación cruzada y el **retardo real de la lámina** (en el dinámico,
+   además los desfases del eje rápido y del polarizador), con un aviso si cae en una zona
+   donde el método no sirve. Si el desfase de la lámina sale cerca
    de ±90°, el eje marcado como rápido es el lento. La calibración queda guardada;
    **Exportar copia...** guarda el JSON y el informe en texto.
 
@@ -724,7 +781,8 @@ en qué dirección vibra y con qué elipticidad.
 
 Abre en un menú con tres modos (uso paso a paso en la [sección 3](#3-módulo-de-polarimetría)):
 
-- **Método estático** — polarizador lineal y lámina cuarto de onda fijos.
+- **Método estático** — polarizador lineal y lámina cuarto de onda fijos (de cualquier
+  retardo conocido).
 - **Método dinámico** — cuarto de onda rotante y polarizador lineal fijo, con
   tantas tomas como se elijan. Falta validarlo con una lámina real girando.
 - **Calibración con polarímetro de referencia** — mide la matriz real del
@@ -754,13 +812,22 @@ una indicando cómo poner cada elemento:
 | 1 | fuera | 0° | I₁ = (S₀+S₁)/2 |
 | 2 | fuera | 45° | I₂ = (S₀+S₂)/2 |
 | 3 | fuera | 90° | I₃ = (S₀−S₁)/2 |
-| 4 | puesto, eje rápido a 0° | 45° | I₄ = (S₀+S₃)/2 |
+| 4 | puesto, eje rápido a 0° | 45° | I₄ = (S₀ + S₂ cosδ + S₃ sinδ)/2 |
 
 La inversión es directa y exacta, sin ajuste ni mínimos cuadrados:
 
 ```
-S₀ = I₁ + I₃      S₁ = I₁ − I₃      S₂ = 2I₂ − S₀      S₃ = 2I₄ − S₀
+S₀ = I₁ + I₃      S₁ = I₁ − I₃      S₂ = 2I₂ − S₀
+S₃ = (2I₄ − S₀ − S₂ cosδ) / sinδ
 ```
+
+Con un cuarto de onda exacto (δ = 90°) queda la forma de Goldstein, `S₃ = 2I₄ − S₀`.
+Con otro δ la cuarta medida lleva también S₂ (sale de poner θ = 45° y φ = δ en la
+ecuación de arriba), y se resta. Ignorarlo, es decir usar `S₃ = 2I₄ − S₀` con otro δ,
+sesga S₃ en `S₂ cosδ + S₃ (sinδ − 1)`: una lámina de 80° tomada por cuarto de onda hace
+que luz lineal a +45° muestre S₃ = 0.17. Si `sinδ = 0` (media onda u onda completa) no hay S₃ y el programa lo rechaza. Con solo las
+tres primeras medidas, la cuarta que correspondería a S₃ = 0 es `(S₀ + S₂ cosδ)/2` y no
+`(I₁ + I₃)/2`, que solo vale con δ = 90°.
 
 ## El método dinámico
 
@@ -773,6 +840,17 @@ I(θ) = ½ [A − B·sin2θ + C·cos4θ + D·sin4θ]
 S₀ = A − C      S₁ = 2C      S₂ = 2D      S₃ = B
 ```
 
+Esa es la forma con un cuarto de onda exacto. Para un retardo δ cualquiera se multiplica
+polarizador(0°) × retardador(θ, δ) y la primera fila da la modulación general:
+
+```
+I(θ) = ½ [ S₀ + S₁(1+cosδ)/2 + S₁(1−cosδ)/2·cos4θ + S₂(1−cosδ)/2·sin4θ − S₃·sinδ·sin2θ ]
+```
+
+o sea `A = S₀ + S₁(1+cosδ)/2`, `B = S₃ sinδ`, `C = S₁(1−cosδ)/2`, `D = S₂(1−cosδ)/2`.
+El armónico de 4θ lleva (1−cosδ)/2 en lugar de ½, el de 2θ lleva sinδ, y la constante
+mezcla S₀ con S₁. Con δ = 90° (cosδ = 0, sinδ = 1) se recupera la forma de arriba.
+
 Al elegirlo se piden cuatro datos:
 
 | Dato | Qué es |
@@ -780,7 +858,7 @@ Al elegirlo se piden cuatro datos:
 | Número de tomas | cuántas fotos se toman, una por ángulo de la lámina |
 | Ángulo inicial | dónde está la lámina en la primera toma |
 | Recorrido | cuánto gira la lámina en toda la serie: 360° o 180° |
-| Retardo | 90° para un cuarto de onda ideal; el de la lámina a esa longitud de onda si se conoce |
+| Retardo | 90° para un cuarto de onda ideal; el de la lámina a esa longitud de onda si se conoce. Cualquier valor sirve salvo cerca de 0°, 180° y 360° (ver [3.4](#34-lámina-de-retardo-arbitrario-no-solo-90)) |
 
 Con eso el programa calcula el ángulo de cada toma, `inicio + k·recorrido/N`, y
 vuelve a contar desde 0 al pasar de 360°: con inicio 350° y 16 tomas pide 350°,
@@ -793,7 +871,7 @@ válido más cercano.
 
 Los Stokes salen por **mínimos cuadrados** sobre todas las tomas: con pasos iguales
 da exactamente las sumas de Fourier del libro, y además admite una lámina que no
-retarda 90°. La imagen aparece en cuanto las tomas hechas alcanzan para separar los
+retarda 90° (cualquier δ conocido). La imagen aparece en cuanto las tomas hechas alcanzan para separar los
 cuatro parámetros, y mejora con cada toma.
 
 El panel muestra el **residuo del ajuste**: lo que las fotos se apartan del modelo,
@@ -808,12 +886,50 @@ movió o un ángulo quedó muy mal puesto. Dos límites a tener en cuenta:
   o calibrar (ver abajo): la calibración lo mide.
 
 Al exportar, el `.npz` guarda además `angulo_qwp_deg` (el ángulo de cada toma) y
-`retardo_deg`.
+`retardo_deg` (el estático también lo guarda, porque S₃ depende de él).
+
+## Retardo arbitrario: ruido y rangos
+
+Con tomas a pasos iguales cada armónico de la modulación se estima con ruido propio e
+independiente, y cada parámetro de Stokes hereda el ruido de su armónico dividido por el
+coeficiente que lo escala. Frente a δ = 90°:
+
+| Parámetro | Factor de ruido |
+|---|---|
+| S₃, dinámico | `1/\|sinδ\|` |
+| S₃, estático | `√(1 − ⅔cosδ + cos²δ) / \|sinδ\|` (S₃ = (2I₄ − (1−cosδ)(I₁+I₃) − 2cosδ·I₂)/sinδ arrastra el ruido de I₁, I₂ e I₃; no es simétrico respecto de 90°) |
+| S₁, S₂, dinámico | `1/(1−cosδ)` |
+| S₀ | `√[(1+2k²)/3]`, `k=(1+cosδ)/(1−cosδ)` (S₀ = A − C·k, hereda el ruido de C) |
+
+Se comprueba numéricamente con la pseudoinversa de la matriz del método (norma de cada
+fila). Sobre esos factores:
+
+- `AMPLIFICACION_AVISO = 2`: pasado ese ruido el programa avisa. De ahí salen las zonas
+  del estático (raíces de `(1+a²)cos²δ − ⅔cosδ + 1 − a² = 0`) → 32.4°…135.3° y
+  224.7°…327.6°, y las del dinámico (`|sinδ| ≥ ½`, y además se piden
+  `cosδ ≤ 0.40`; el criterio de S₀ es más estricto que el de S₁ y S₂) → 66.3°…150° y
+  210°…293.7°. La fórmula de S₀ y la de S₁, S₂ valen con tomas a pasos iguales sobre 360° o
+  180°; con ángulos irregulares solo S₁, S₂ y S₃ siguen exactos.
+- `AMPLIFICACION_GRAVE = 10`: el aviso pasa a «retardo casi inservible».
+- `SENO_MIN = 10⁻³`: con `|sinδ|` menor no hay S₃ y la inversión se rechaza
+  (`problema_de_retardo`). Lo mismo hace el dinámico en `problema_de_tomas`.
+
+La **calibración** no necesita δ: W es una matriz libre de 4 columnas. En el estático la
+cuarta fila de la W ideal es `g/2·[1, 0, cosδ, sinδ]`, así que el δ real sale de
+`atan2(W₃₃, W₃₂)` sin conocer la ganancia `g` (un δ negativo es el eje marcado como
+rápido que en realidad es el lento). En el dinámico `parametros_de_lamina` ajusta el
+retardo en 0°…180°; un δ mayor que 180° sale como `360° − δ` con el desfase del eje en ±90°.
+Los dos modelos de elementos ideales dan el residuo que informa el programa; lo que no
+modelan (por ejemplo un polarizador desalineado en el estático) se absorbe en W y sesga un
+poco el δ estimado, no la medida calibrada. Medido con W simulada: un polarizador
+desalineado no sesga el δ estimado del estático (solo escala la cuarta fila), y un eje de
+la lámina desfasado ε lo sesga a segundo orden, ≈ −(2ε)² rad (−0.3° con ε = 2°, −1.8° con
+ε = 5°); el residuo del modelo lo delata desde unos 4°.
 
 ## Calibración: cómo funciona
 
-Los dos métodos suponen elementos ideales: lámina de exactamente 90°, ejes en su
-cero y polarizadores perfectos. La calibración mide cómo responde de verdad el
+Los dos métodos suponen elementos ideales: lámina con el retardo nominal que se escribe
+(90° si es un cuarto de onda exacto), ejes en su cero y polarizadores perfectos. La calibración mide cómo responde de verdad el
 polarímetro. Cada foto de una serie es una combinación lineal de los Stokes del haz,
 `I = W·S`, con una fila de **W** (la *matriz del instrumento*) por foto. Se mandan
 estados conocidos, que mide un polarímetro de punto de referencia, y se ajusta W a lo
@@ -854,9 +970,11 @@ trae además **validación cruzada**: cada estado medido con una W ajustada sin 
 **El informe muestra:**
 - El error de cada estado en la esfera de Poincaré, sin calibrar y calibrado.
 - La validación cruzada.
-- En el dinámico, **el retardo real de la lámina y los desfases** del eje rápido y
-  del polarizador, ajustando el modelo de elementos ideales a W. Si el desfase de
-  la lámina sale cerca de ±90°, el eje marcado como rápido es el lento.
+- **El retardo real de la lámina** (en el dinámico, además los desfases del eje rápido
+  y del polarizador), ajustando el modelo de elementos ideales a W. Si el desfase de
+  la lámina sale cerca de ±90° (o el retardo del estático sale negativo), el eje
+  marcado como rápido es el lento. Si el retardo real cae donde el método rinde mal
+  (cerca de 0°, 180° o 360°) el informe lo avisa.
 
 La calibración queda guardada en `%APPDATA%\camara_jafert\calibracion_polarimetro.json`.
 Se ofrece (casilla **Usar calibración**) en toda medida con el mismo método y los
@@ -936,6 +1054,15 @@ horizontal/vertical/±45, circular derecha e izquierda, luz sin polarizar y una
 mezcla parcial; que I(θ) se reduzca a la ley de Malus sin retardador; que el
 azimut y la elipticidad den los valores de libro; y que los píxeles sin luz no
 produzcan `NaN` que contaminen la imagen.
+
+Para un **retardo arbitrario** los tests recuperan todos los estados de referencia en el
+estático y en el dinámico con δ = 20°, 37°, 60°, 85°, 90°, 100°, 120°, 150°, 200°, 270°,
+−45° y 450° (la cuarta medida se simula con la ecuación de Goldstein, no con la fórmula
+que se invierte); comprueban que ignorar δ sesga S₃; que δ = 0°, 180° y 360° se rechazan; que los factores
+de ruido de S₃ (estático y dinámico), de S₁, S₂ y de S₀ coinciden con la norma de las filas
+de la pseudoinversa; que los rangos útiles son exactamente donde
+no hay aviso (barrido de 0° a 360°); y que la calibración estima el δ real del estático y
+del dinámico, incluso mayor que 180°.
 
 Para el método dinámico, las tomas se simulan con el **producto de matrices de
 Mueller** (polarizador × retardador), no con la fórmula que se invierte. Los tests
