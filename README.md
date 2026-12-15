@@ -466,8 +466,19 @@ El botón **Esfera de Poincaré** (debajo de *Mapa de estados* y *Elipse por pí
 ventana con la esfera. Cada estado de polarización es un punto `(S₁, S₂, S₃)/S₀`: los seis
 estados cardinales están rotulados (H, V, +45, −45, R, L), el ecuador son los lineales, los
 polos son circular derecha e izquierda y un estado parcialmente polarizado cae **dentro**, a
-distancia DOP del centro. Se gira arrastrando con el ratón; doble click o **Reiniciar
-vista** la devuelve a su posición inicial. La esfera se actualiza sola con cada medida.
+distancia DOP del centro. La esfera es 3D y se maneja con el ratón:
+
+- **Arrastrar** (botón izquierdo): girarla.
+- **Rueda**: acercar o alejar, sin mover lo que está bajo el cursor (de ×0.5 a ×8). También los botones **+** y **−**.
+- **Botón derecho**, o **Mayús + arrastrar**: moverla dentro del cuadro, para mirar de cerca una zona de la nube.
+- **Girar**: gira sola alrededor del eje S₃, para ver la nube desde todos lados.
+- **Desde el polo** y **Desde el ecuador**: vistas fijas. Desde el polo, los lineales forman un círculo y se lee el azimut.
+- **Doble click** o **Reiniciar vista**: vuelve a la posición, el zoom y el desplazamiento iniciales.
+
+La esfera se actualiza sola con cada medida. Lo que queda fuera del cuadro al acercar no se
+dibuja; no se acumula en el borde.
+
+![Esfera vista desde el polo con zoom](docs/polarimetro_18_esfera_polo_zoom.png)
 
 Tiene dos opciones:
 

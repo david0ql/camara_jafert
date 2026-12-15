@@ -574,6 +574,7 @@ FRACCION_HAZ_ESFERA = 0.2       # del pico del haz: por debajo ya es fondo y no 
 DOP_MIN_DISPERSION = 0.2        # con menos DOP en el promedio, su direccion no sirve de referencia
 MAX_PUNTOS_ESFERA = 40000       # la nube se submuestrea: mas puntos no cambian lo que se ve
 VISTA_ESFERA = (-35.0, 20.0)    # azimut y elevacion de la camara al abrir, en grados
+ZOOM_ESFERA = (0.5, 8.0)        # limites del acercamiento: 1 es la esfera entera en el cuadro
 
 
 def mascara_del_haz(s0, fraccion: float = FRACCION_HAZ_ESFERA) -> np.ndarray:
@@ -671,6 +672,34 @@ def _rotar_esfera(v, azimut_deg: float, elevacion_deg: float) -> np.ndarray:
     return np.stack([x1, ce * y1 - se * z1, se * y1 + ce * z1], axis=-1)
 
 
+def proyectar_esfera(v, azimut_deg: float, elevacion_deg: float, tam: int,
+                     zoom: float = 1.0, desplazamiento=(0.0, 0.0)):
+    """(x, y, profundidad) en pixeles de una imagen tam x tam para puntos de la esfera.
+
+    El zoom escala el radio de la esfera y el desplazamiento la mueve, en fracciones
+    del lado de la imagen (0.1 = un decimo hacia la derecha / abajo). Profundidad < 0:
+    la cara que mira al observador.
+    """
+    r = _rotar_esfera(v, azimut_deg, elevacion_deg)
+    radio = tam * 0.36 * zoom
+    cx = tam / 2.0 + desplazamiento[0] * tam
+    cy = tam / 2.0 + desplazamiento[1] * tam
+    return cx + radio * r[..., 0], cy - radio * r[..., 2], r[..., 1]
+
+
+def acercar_vista(zoom: float, desplazamiento, punto, factor: float):
+    """Nuevo (zoom, desplazamiento) al acercar por factor sin mover lo que esta bajo punto.
+
+    punto es la posicion del cursor en fracciones del lado de la imagen, medida desde su
+    centro: el punto de la esfera que estaba ahi sigue ahi despues del zoom, que es lo
+    que se espera de la rueda del raton. El zoom se mantiene dentro de ZOOM_ESFERA.
+    """
+    nuevo = float(np.clip(zoom * factor, *ZOOM_ESFERA))
+    f = nuevo / zoom
+    dx, dy = desplazamiento
+    return nuevo, (punto[0] - (punto[0] - dx) * f, punto[1] - (punto[1] - dy) * f)
+
+
 def _hex_bgr(color: str) -> tuple[int, int, int]:
     return int(color[5:7], 16), int(color[3:5], 16), int(color[1:3], 16)
 
@@ -682,7 +711,7 @@ EJES_ESFERA = (("H", (1, 0, 0)), ("V", (-1, 0, 0)), ("+45", (0, 1, 0)), ("-45", 
 
 def vista_poincare(puntos, promedio: dict | None, modo: str = "pixeles",
                    azimut_deg: float = VISTA_ESFERA[0], elevacion_deg: float = VISTA_ESFERA[1],
-                   tam: int = 420) -> np.ndarray:
+                   tam: int = 420, zoom: float = 1.0, desplazamiento=(0.0, 0.0)) -> np.ndarray:
     """La esfera de Poincare como imagen BGR de tam x tam.
 
     modo "promedio": el estado promedio del haz como un punto (adentro de la esfera si
@@ -690,7 +719,8 @@ def vista_poincare(puntos, promedio: dict | None, modo: str = "pixeles",
     modo "pixeles": la nube de estados de cada pixel como densidad (mas brillante donde
     hay mas pixeles, en escala logaritmica), con la cara de atras mas tenue, y el
     promedio encima como cruz. Se dibuja con cv2 y no con matplotlib, que pesaria mucho
-    en el .exe.
+    en el .exe. Con zoom > 1 se ve una parte de la esfera ampliada (los puntos que quedan
+    fuera del cuadro no se dibujan) y desplazamiento la corre; ver proyectar_esfera.
     """
     import cv2
     if modo not in ("promedio", "pixeles"):
@@ -698,12 +728,12 @@ def vista_poincare(puntos, promedio: dict | None, modo: str = "pixeles",
     fondo = np.array(_hex_bgr(CYBER["hundido"]), dtype=np.float64)
     img = np.empty((tam, tam, 3), dtype=np.float64)
     img[:] = fondo
-    cx = cy = tam / 2.0
-    radio = tam * 0.36
+    radio = tam * 0.36 * zoom
+    cx = tam / 2.0 + desplazamiento[0] * tam
+    cy = tam / 2.0 + desplazamiento[1] * tam
 
     def pantalla(v):
-        r = _rotar_esfera(v, azimut_deg, elevacion_deg)
-        return cx + radio * r[..., 0], cy - radio * r[..., 2], r[..., 1]
+        return proyectar_esfera(v, azimut_deg, elevacion_deg, tam, zoom, desplazamiento)
 
     def a_u8():
         return np.clip(img, 0, 255).astype(np.uint8)
@@ -728,8 +758,9 @@ def vista_poincare(puntos, promedio: dict | None, modo: str = "pixeles",
 
     if modo == "pixeles" and puntos is not None and len(puntos):
         x, y, prof = pantalla(np.asarray(puntos, dtype=np.float64))
-        ix = np.clip(np.rint(x).astype(int), 0, tam - 1)
-        iy = np.clip(np.rint(y).astype(int), 0, tam - 1)
+        ix, iy = np.rint(x).astype(int), np.rint(y).astype(int)
+        dentro = (ix >= 0) & (ix < tam) & (iy >= 0) & (iy < tam)    # lo de afuera no se acumula
+        ix, iy, prof = ix[dentro], iy[dentro], prof[dentro]
         capas = []
         for cara in (prof >= 0, prof < 0):          # primero la de atras, luego la de adelante
             h = np.bincount(iy[cara] * tam + ix[cara], minlength=tam * tam
@@ -1418,6 +1449,10 @@ class PolarimetroGUI:
         self.win_esfera = None
         self.modo_esfera = "promedio"
         self.vista_esfera = list(VISTA_ESFERA)
+        self.zoom_esfera = 1.0
+        self.pan_esfera = [0.0, 0.0]
+        self.auto_giro = False
+        self._auto_giro_id = None
         self._cache_esfera: dict = {}
         self._esfera_clave = None
         self.pixel_sel: tuple[int, int] | None = None
@@ -2350,13 +2385,28 @@ class PolarimetroGUI:
             b.pack(side="left", fill="x", expand=True, padx=(0, 4))
             self.btns_esfera[valor] = b
         self._marcar_modo_esfera()
+        vista = ttk.Frame(top, padding=(10, 4, 10, 0))
+        vista.pack(fill="x")
+        ttk.Button(vista, text="-", width=3,
+                   command=lambda: self._zoom_esfera(1 / 1.3)).pack(side="left", padx=(0, 2))
+        ttk.Button(vista, text="+", width=3,
+                   command=lambda: self._zoom_esfera(1.3)).pack(side="left", padx=(0, 6))
+        self.btn_auto_giro = ttk.Button(vista, text="Girar", command=self._alternar_auto_giro)
+        self.btn_auto_giro.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ttk.Button(vista, text="Desde el polo",
+                   command=lambda: self._vista_esfera(self.vista_esfera[0], 90.0)
+                   ).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ttk.Button(vista, text="Desde el ecuador",
+                   command=lambda: self._vista_esfera(self.vista_esfera[0], 0.0)
+                   ).pack(side="left", fill="x", expand=True)
         self.canvas_esfera = tk.Canvas(top, background=CYBER["hundido"], highlightthickness=1,
                                        highlightbackground=CYBER["borde"], cursor="fleur")
         self.canvas_esfera.pack(fill="both", expand=True, padx=10, pady=8)
         self.lbl_esfera = ttk.Label(top, text="", font=("Consolas", 9), justify="left",
                                     foreground=CYBER["texto"], wraplength=520)
         self.lbl_esfera.pack(anchor="w", padx=10)
-        ttk.Label(top, text="arrastra para girar - doble click: vista inicial\n"
+        ttk.Label(top, text="arrastra: girar - rueda: zoom - boton derecho o Mayus+arrastrar: mover\n"
+                            "doble click: vista inicial\n"
                             "promedio: el haz entero, sin el fondo negro (punto adentro si DOP < 1)\n"
                             "pixeles: un punto por pixel del haz, mas brillante donde hay mas",
                   font=("Consolas", 8), foreground=CYBER["tenue"], justify="left"
@@ -2364,12 +2414,18 @@ class PolarimetroGUI:
         self.canvas_esfera.bind("<ButtonPress-1>", self._esfera_inicio_giro)
         self.canvas_esfera.bind("<B1-Motion>", self._esfera_giro)
         self.canvas_esfera.bind("<Double-Button-1>", lambda _e: self._reiniciar_esfera())
+        self.canvas_esfera.bind("<MouseWheel>", self._esfera_rueda)
+        self.canvas_esfera.bind("<Button-4>", lambda e: self._esfera_rueda(e, 1))
+        self.canvas_esfera.bind("<Button-5>", lambda e: self._esfera_rueda(e, -1))
+        self.canvas_esfera.bind("<ButtonPress-3>", self._esfera_inicio_giro)
+        self.canvas_esfera.bind("<B3-Motion>", self._esfera_mover)
         self.canvas_esfera.bind("<Configure>", lambda _e: self._dibujar_esfera())
         self._esfera_id = None
         self._esfera_clave = None
         self._dibujar_esfera()
 
     def _cerrar_esfera(self) -> None:
+        self._parar_auto_giro()
         win = getattr(self, "win_esfera", None)
         if win is not None and win.winfo_exists():
             win.destroy()
@@ -2389,17 +2445,80 @@ class PolarimetroGUI:
 
     def _reiniciar_esfera(self) -> None:
         self.vista_esfera = list(VISTA_ESFERA)
+        self.zoom_esfera, self.pan_esfera = 1.0, [0.0, 0.0]
+        self._parar_auto_giro()
+        self._dibujar_esfera()
+
+    def _vista_esfera(self, azimut: float, elevacion: float) -> None:
+        self.vista_esfera = [azimut, elevacion]
         self._dibujar_esfera()
 
     def _esfera_inicio_giro(self, ev) -> None:
         self._giro_desde = (ev.x, ev.y)
 
     def _esfera_giro(self, ev) -> None:
+        """Arrastrar con el boton izquierdo gira la esfera; con Mayus la mueve."""
+        if ev.state & 0x1:
+            self._esfera_mover(ev)
+            return
         x0, y0 = getattr(self, "_giro_desde", (ev.x, ev.y))
         self.vista_esfera[0] = (self.vista_esfera[0] + 0.6 * (ev.x - x0) + 180.0) % 360.0 - 180.0
         self.vista_esfera[1] = float(np.clip(self.vista_esfera[1] + 0.6 * (ev.y - y0), -90.0, 90.0))
         self._giro_desde = (ev.x, ev.y)
         self._dibujar_esfera()
+
+    def _esfera_mover(self, ev) -> None:
+        """Mueve la esfera dentro del cuadro, para mirar de cerca una zona de la nube."""
+        x0, y0 = getattr(self, "_giro_desde", (ev.x, ev.y))
+        rect = self._disp.get("_esfera_id")
+        lado = rect[2] if rect else max(self.canvas_esfera.winfo_width(), 1)
+        self.pan_esfera[0] += (ev.x - x0) / lado
+        self.pan_esfera[1] += (ev.y - y0) / lado
+        self._giro_desde = (ev.x, ev.y)
+        self._dibujar_esfera()
+
+    def _esfera_rueda(self, ev, paso: int | None = None) -> None:
+        """La rueda acerca o aleja sin mover lo que esta bajo el cursor."""
+        paso = paso if paso is not None else (1 if ev.delta > 0 else -1)
+        rect = self._disp.get("_esfera_id")
+        if rect:
+            ox, oy, dw, dh = rect
+            punto = ((ev.x - ox) / dw - 0.5, (ev.y - oy) / dh - 0.5)
+        else:
+            punto = (0.0, 0.0)
+        self._zoom_esfera(1.2 ** paso, punto)
+
+    def _zoom_esfera(self, factor: float, punto=(0.0, 0.0)) -> None:
+        self.zoom_esfera, pan = acercar_vista(self.zoom_esfera, self.pan_esfera, punto, factor)
+        self.pan_esfera = list(pan)
+        self._dibujar_esfera()
+
+    def _alternar_auto_giro(self) -> None:
+        """Gira sola alrededor del eje S3, para ver la nube desde todos lados."""
+        self.auto_giro = not self.auto_giro
+        self.btn_auto_giro.config(text="Girar  ON" if self.auto_giro else "Girar",
+                                  style="Neon.TButton" if self.auto_giro else "TButton")
+        if self.auto_giro:
+            self._paso_auto_giro()
+        else:
+            self._parar_auto_giro()
+
+    def _paso_auto_giro(self) -> None:
+        if not self.auto_giro or self.win_esfera is None or not self.win_esfera.winfo_exists():
+            self._auto_giro_id = None
+            return
+        self.vista_esfera[0] = (self.vista_esfera[0] + 2.0 + 180.0) % 360.0 - 180.0
+        self._dibujar_esfera()
+        self._auto_giro_id = self.root.after(40, self._paso_auto_giro)
+
+    def _parar_auto_giro(self) -> None:
+        self.auto_giro = False
+        if self._auto_giro_id is not None:
+            self.root.after_cancel(self._auto_giro_id)
+            self._auto_giro_id = None
+        btn = getattr(self, "btn_auto_giro", None)
+        if btn is not None and btn.winfo_exists():
+            btn.config(text="Girar", style="TButton")
 
     def _datos_esfera(self):
         """(mascara, promedio, puntos) de la medida actual, cacheados por version."""
@@ -2435,12 +2554,13 @@ class PolarimetroGUI:
         _mascara, promedio, puntos = datos
         tam = int(max(240, min(cw, ch, 700)))
         img = vista_poincare(puntos, promedio, self.modo_esfera, self.vista_esfera[0],
-                             self.vista_esfera[1], tam)
+                             self.vista_esfera[1], tam, self.zoom_esfera, tuple(self.pan_esfera))
         if getattr(self, "_esfera_id", None) is None:
             c.delete("all")
         self._pintar(c, img, "_esfera_id")
         self.lbl_esfera.config(text=texto_esfera(promedio, len(puntos), self.modo_esfera))
-        self._esfera_clave = (self._version, self.modo_esfera, tuple(self.vista_esfera), cw, ch)
+        self._esfera_clave = (self._version, self.modo_esfera, tuple(self.vista_esfera),
+                              self.zoom_esfera, tuple(self.pan_esfera), cw, ch)
 
     def _actualizar_esfera(self) -> None:
         """Desde el bucle de dibujo: la esfera sigue a la imagen cuando entra una medida."""
@@ -2450,8 +2570,8 @@ class PolarimetroGUI:
         if not self.win_esfera.winfo_exists() or c is None:
             self.win_esfera = None
             return
-        clave = (self._version, self.modo_esfera, tuple(self.vista_esfera),
-                 c.winfo_width(), c.winfo_height())
+        clave = (self._version, self.modo_esfera, tuple(self.vista_esfera), self.zoom_esfera,
+                 tuple(self.pan_esfera), c.winfo_width(), c.winfo_height())
         if clave != self._esfera_clave:
             self._dibujar_esfera()
 
@@ -3818,6 +3938,60 @@ def test_la_vista_de_la_esfera_dibuja_el_promedio_y_la_nube():
     assert not np.array_equal(vista_poincare(pts, prom, "pixeles", 10.0, 20.0, 300), nube)
     with pytest.raises(ValueError):
         vista_poincare(pts, prom, "otro")
+
+
+def test_el_zoom_y_el_desplazamiento_mueven_la_proyeccion_como_se_espera():
+    h = np.array([1.0, 0.0, 0.0])
+    x1, y1, _ = proyectar_esfera(h, 0.0, 0.0, 400)
+    x2, y2, _ = proyectar_esfera(h, 0.0, 0.0, 400, zoom=2.0)
+    assert (x1 - 200) * 2 == _aprox(x2 - 200) and y1 == y2 == _aprox(200.0)       # el zoom agranda desde el centro
+    x3, y3, _ = proyectar_esfera(h, 0.0, 0.0, 400, desplazamiento=(0.1, -0.05))
+    assert x3 == _aprox(x1 + 40.0) and y3 == _aprox(y1 - 20.0)
+    # Sin zoom ni desplazamiento es la vista de siempre: H a la derecha, R arriba.
+    assert x1 > 200 and proyectar_esfera(np.array([0.0, 0.0, 1.0]), 0.0, 0.0, 400)[1] < 200
+
+
+def test_acercar_con_la_rueda_no_mueve_lo_que_esta_bajo_el_cursor():
+    punto3d = np.array([0.5, 0.3, 0.8]) / np.linalg.norm([0.5, 0.3, 0.8])
+    zoom, pan = 1.0, (0.02, -0.03)
+    for factor in (1.2, 1.2, 0.7, 2.0):
+        x, y, _ = proyectar_esfera(punto3d, -35.0, 20.0, 400, zoom, pan)
+        cursor = (x / 400 - 0.5, y / 400 - 0.5)
+        zoom, pan = acercar_vista(zoom, pan, cursor, factor)
+        x2, y2, _ = proyectar_esfera(punto3d, -35.0, 20.0, 400, zoom, pan)
+        assert (x2, y2) == (_aprox(x, 1e-9), _aprox(y, 1e-9))
+    # El zoom tiene limites: ni se pierde la esfera ni se pasa de ampliacion.
+    assert acercar_vista(1.0, (0, 0), (0, 0), 1e6)[0] == ZOOM_ESFERA[1]
+    assert acercar_vista(1.0, (0, 0), (0, 0), 1e-6)[0] == ZOOM_ESFERA[0]
+
+
+def test_con_zoom_lo_que_queda_fuera_del_cuadro_no_se_acumula_en_el_borde():
+    # Una nube lejos del centro, con zoom 6, cae toda fuera del cuadro: la imagen es la de
+    # la esfera sin nube. Si los puntos se recortaran al borde, quedaria una linea brillante.
+    nube = np.random.default_rng(0).normal([0.9, 0.0, 0.0], 0.02, (2000, 3))
+    kw = dict(azimut_deg=0.0, elevacion_deg=0.0, tam=300, zoom=6.0)
+    sin = vista_poincare(np.zeros((0, 3)), None, "pixeles", **kw)
+    afuera = vista_poincare(nube, None, "pixeles", **kw)
+    assert np.array_equal(afuera, sin)
+    # Y con el mismo zoom pero la nube al centro de la vista, la nube si se ve.
+    centro = np.random.default_rng(0).normal([0.0, -0.9, 0.0], 0.02, (2000, 3))
+    kw["azimut_deg"], kw["elevacion_deg"] = 0.0, 0.0
+    adentro = vista_poincare(centro, None, "pixeles", **kw)
+    assert np.abs(adentro.astype(int) - sin.astype(int)).sum() > 0
+
+
+def test_con_zoom_la_nube_ocupa_mas_pixeles_de_la_imagen():
+    p, _ = _mapas_con_ruido([1.0, 0.6, 0.3, 0.6], sigma=1.5)
+    pts = puntos_en_esfera(p, mascara_del_haz(p["S0"]))
+    cambiados = []
+    for zoom in (1.0, 2.5):
+        m = np.array([0.6, 0.3, 0.6]); m = m / np.linalg.norm(m)
+        _x, _y, _p = proyectar_esfera(m, -35.0, 20.0, 300, zoom)
+        pan = (0.5 - _x / 300.0, 0.5 - _y / 300.0)           # la nube al centro del cuadro
+        img = vista_poincare(pts, None, "pixeles", tam=300, zoom=zoom, desplazamiento=pan)
+        sin = vista_poincare(np.zeros((0, 3)), None, "pixeles", tam=300, zoom=zoom, desplazamiento=pan)
+        cambiados.append(int((np.abs(img.astype(int) - sin.astype(int)).sum(axis=2) > 20).sum()))
+    assert cambiados[1] > 2 * cambiados[0] > 0
 
 
 def test_el_texto_de_la_esfera_dice_el_estado_y_la_dispersion():
